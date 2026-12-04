@@ -1,0 +1,11 @@
+element,section,field_type,label,display,choices,unit,identifier,refuse_below,refuse_above,flag_below,flag_above,position
+year_in_school,About you,choice,Your year in school,radio,"1, First year | 2, Second year | 3, Third year | 4, Fourth year | 5, Other",,,,,,,1
+sleep_hours,Last night,number,How many hours did you sleep last night?,number,,hours,,0,24,4,11,2
+screen_before_bed,Last night,choice,Did you look at a screen in the hour before bed?,radio,"1, Yes | 0, No",,,,,,,3
+sleep_quality,Last night,integer,Rate the quality of your sleep,slider,,,,1,5,,,4
+caffeine_drinks,Today,integer,How many drinks with caffeine have you had today?,number,,drinks,,0,20,,5,5
+study_hours,Today,number,How many hours have you studied today?,number,,hours,,0,24,,,6
+focus,Today,integer,Rate how well you could focus today,slider,,,,1,10,,,7
+main_course,Today,choice,Which course took most of your study time?,dropdown,"1, Biology | 2, Chemistry | 3, Mathematics | 4, Writing | 5, Other",,,,,,,8
+study_place,Today,text,Where did you study?,text,,,,,,,,9
+comments,Today,text,Anything else about your sleep or your day?,textarea,,,,,,,,10

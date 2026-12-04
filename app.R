@@ -22,44 +22,220 @@ affect_measures <- c(
   mouth = "Rate the dryness of your mouth"
 )
 
+# The labels of the pulse count and of the cognitive test score, as the form
+# shows them. The protocol file gives the same words for these elements.
+pulse_label <- "30-second pulse count"
+score_label <- "Cognitive Test Score"
+
 # Optional documents for the home page. A download button is shown for each
 # file that is present in the docs/ folder.
 protocol_file <- file.path("docs", "protocol.docx")
 guide_file <- file.path("docs", "facilitators_guide.docx")
 
-# The protocol and its limits, read from the file in the protocols folder. The
-# file is the source, so a limit is changed there and not in this code. The
-# rows are sorted by position, which is the order of the columns in the data.
-protocol <- read.csv(file.path("protocols", "bio3-2025.csv"), stringsAsFactors = FALSE)
-protocol <- protocol[order(protocol$position), ]
+# A protocol file describes one questionnaire: one row for each element, in
+# the shape of a REDCap data dictionary. protocols/README.md explains it. The
+# first four columns must be in the file; an optional column that is left out
+# counts as empty in every row.
+protocol_file_columns <- c("element", "section", "field_type", "label",
+                           "display", "choices", "unit", "identifier",
+                           "refuse_below", "refuse_above", "flag_below", "flag_above",
+                           "position")
+required_protocol_columns <- c("element", "section", "field_type", "label")
+
+# The four types of an element, and the ways a form can ask for each. The first
+# way is used when the file leaves `display` empty.
+field_displays <- list(
+  integer = c("number", "slider"),
+  number = c("number", "slider"),
+  text = c("text", "textarea"),
+  choice = c("radio", "dropdown")
+)
+
+# Names that the data table already uses, so no element may take them.
+reserved_elements <- c("row_id", "id", "timestamp", "submitter_key")
+
+# Splits the choices of one element, written as "1, Yes | 0, No", into a table
+# of codes and labels, in their order. Spaces around a code or a label are
+# removed. A choice without a comma gets an empty code.
+parse_choices <- function(text) {
+  parts <- trimws(strsplit(text, "|", fixed = TRUE)[[1]])
+  parts <- parts[parts != ""]
+  comma <- regexpr(",", parts, fixed = TRUE)
+  data.frame(
+    code = trimws(ifelse(comma > 0, substr(parts, 1, comma - 1), "")),
+    label = trimws(ifelse(comma > 0, substring(parts, comma + 1), parts)),
+    stringsAsFactors = FALSE
+  )
+}
+
+# Reads a protocol file and checks it. Every column is read as text first and
+# then converted by its meaning, so an empty column stays empty text. Stops
+# with one message that names up to ten problems and the element each is in.
+# Returns the elements in the order of `position`, with the limits as numbers.
+read_protocol <- function(path) {
+  raw <- utils::read.csv(path, colClasses = "character", na.strings = character(),
+                         check.names = FALSE, fileEncoding = "UTF-8-BOM")
+  names(raw) <- trimws(names(raw))
+  # A spreadsheet can save rows that hold only commas; they are not elements.
+  if (nrow(raw) > 0) raw <- raw[rowSums(trimws(as.matrix(raw)) != "") > 0, , drop = FALSE]
+  problems <- character()
+  unknown <- setdiff(names(raw), protocol_file_columns)
+  if (length(unknown) > 0) {
+    problems <- c(problems, paste0("unknown column ", paste(unknown, collapse = ", ")))
+  }
+  missing_columns <- setdiff(required_protocol_columns, names(raw))
+  if (length(missing_columns) > 0) {
+    problems <- c(problems, paste0("missing column ", paste(missing_columns, collapse = ", ")))
+  }
+  if (length(problems) == 0 && nrow(raw) == 0) {
+    problems <- "the file holds no element"
+  }
+  if (length(problems) > 0) {
+    stop("The protocol file cannot be used: ", paste(problems, collapse = "; "), ".", call. = FALSE)
+  }
+
+  for (column in setdiff(protocol_file_columns, names(raw))) raw[[column]] <- ""
+  raw <- as.data.frame(lapply(raw[protocol_file_columns], trimws), stringsAsFactors = FALSE)
+  raw$field_type <- tolower(raw$field_type)
+  raw$display <- tolower(raw$display)
+  raw$identifier <- tolower(raw$identifier)
+  where <- ifelse(raw$element == "", paste("row", seq_len(nrow(raw)) + 1), raw$element)
+  number_or_na <- function(x) suppressWarnings(as.numeric(ifelse(x == "", NA, x)))
+
+  for (i in seq_len(nrow(raw))) {
+    row <- raw[i, ]
+    say <- function(text) problems <<- c(problems, paste0(where[i], ": ", text))
+    if (row$element == "") {
+      say("the element has no name")
+    } else if (!grepl("^[a-z][a-z0-9_]*$", row$element)) {
+      say("a name has lower-case letters, digits and underscores, and starts with a letter")
+    } else if (row$element %in% reserved_elements) {
+      say("this name is used by the data table")
+    }
+    if (row$label == "") say("the label is empty")
+    if (!row$field_type %in% names(field_displays)) {
+      say(paste0("the type '", row$field_type, "' is not one of ",
+                 paste(names(field_displays), collapse = ", ")))
+      next
+    }
+    displays <- field_displays[[row$field_type]]
+    if (row$display != "" && !row$display %in% displays) {
+      say(paste0("a ", row$field_type, " is shown as ", paste(displays, collapse = " or ")))
+    }
+    if (!row$identifier %in% c("", "y")) say("identifier is y or empty")
+
+    is_number <- row$field_type %in% c("integer", "number")
+    limits <- c("refuse_below", "refuse_above", "flag_below", "flag_above")
+    given <- limits[unlist(row[limits]) != ""]
+    if (!is_number && length(given) > 0) {
+      say(paste0("only a number has limits, and this one gives ", paste(given, collapse = ", ")))
+    }
+    for (column in given) {
+      value <- number_or_na(row[[column]])
+      if (is.na(value) || !is.finite(value)) say(paste0(column, " is not a number"))
+    }
+    if (is_number) {
+      below <- number_or_na(row$refuse_below); above <- number_or_na(row$refuse_above)
+      if (!is.na(below) && !is.na(above) && below > above) say("refuse_below is above refuse_above")
+      low <- number_or_na(row$flag_below); high <- number_or_na(row$flag_above)
+      if (!is.na(low) && !is.na(high) && low > high) say("flag_below is above flag_above")
+      if (row$display == "slider" && (is.na(below) || is.na(above))) {
+        say("a slider needs refuse_below and refuse_above")
+      }
+    }
+
+    if (row$field_type == "choice") {
+      if (row$choices == "") {
+        say("a choice needs its choices, written as 1, Yes | 0, No")
+      } else {
+        choices <- parse_choices(row$choices)
+        if (any(choices$code == "")) say("a choice has no code before its comma")
+        if (any(choices$label == "")) say("a choice has no label after its comma")
+        twice <- unique(choices$code[duplicated(choices$code) & choices$code != ""])
+        if (length(twice) > 0) say(paste0("the code ", paste(twice, collapse = ", "), " is given twice"))
+      }
+    } else if (row$choices != "") {
+      say("only a choice has choices")
+    }
+  }
+  twice <- unique(raw$element[duplicated(raw$element) & raw$element != ""])
+  for (element in twice) problems <- c(problems, paste0(element, ": the element is given twice"))
+
+  if (all(raw$position == "")) {
+    raw$position <- as.character(seq_len(nrow(raw)))
+  }
+  position <- suppressWarnings(as.numeric(raw$position))
+  if (any(is.na(position)) || !setequal(position, seq_len(nrow(raw))) || anyDuplicated(position) > 0) {
+    problems <- c(problems, paste0("position holds each number from 1 to ", nrow(raw), " once"))
+  }
+  if (length(problems) > 0) {
+    shown <- head(problems, 10)
+    if (length(problems) > 10) shown <- c(shown, paste("and", length(problems) - 10, "more"))
+    stop("The protocol file cannot be used: ", paste(shown, collapse = "; "), ".", call. = FALSE)
+  }
+
+  # Converted before the rows are put in order, so that 10 comes after 9.
+  for (column in c("refuse_below", "refuse_above", "flag_below", "flag_above")) {
+    raw[[column]] <- number_or_na(raw[[column]])
+  }
+  raw$position <- as.integer(position)
+  raw$identifier <- raw$identifier == "y"
+  raw$display <- ifelse(raw$display == "",
+                        vapply(raw$field_type, function(type) field_displays[[type]][1], ""),
+                        raw$display)
+  raw <- raw[order(raw$position), ]
+  rownames(raw) <- NULL
+  raw
+}
+
+# The protocol of the 2025 activity, read from the protocols folder. The file
+# is the source, so a limit is changed there and not in this code.
+protocol <- read_protocol(file.path("protocols", "bio3-2025.csv"))
 
 # Sorts each value of one element into "missing", "refuse", "flag" or "ok",
-# using the limits of that element in the protocol. A value equal to a limit is
-# inside it, and an empty limit refuses and flags nothing.
-check_values <- function(values, element) {
-  rows <- protocol[protocol$element == element, , drop = FALSE]
+# using that element of the protocol. Spaces around a value are removed first,
+# and an empty value is missing. For a number, text that is not a number and
+# NaN are missing, and a value that is not finite is refused. A value equal to
+# a limit is inside it, and an empty limit refuses and flags nothing. A choice
+# is compared with its codes as text. Text is accepted when it is not empty.
+check_values <- function(values, element, questionnaire = protocol) {
+  rows <- questionnaire[questionnaire$element == element, , drop = FALSE]
   if (nrow(rows) != 1) {
     stop("The protocol holds ", nrow(rows), " elements named '", element,
          "', where one is needed.", call. = FALSE)
   }
   limit <- rows[1, ]
 
-  # Text is read as a number. Text that is not a number counts as missing.
-  values <- suppressWarnings(as.numeric(values))
-  outcome <- rep("ok", length(values))
-  outcome[is.na(values)] <- "missing"
+  if (limit$field_type %in% c("text", "choice")) {
+    text <- trimws(as.character(values))
+    outcome <- rep("ok", length(text))
+    if (limit$field_type == "choice") {
+      outcome[!text %in% parse_choices(limit$choices)$code] <- "refuse"
+    }
+    outcome[is.na(text) | text == ""] <- "missing"
+    return(outcome)
+  }
 
-  # A value outside the refusing limits cannot be right. Where the element
-  # takes whole numbers only, a fraction cannot be right either.
-  outside <- (!is.na(limit$refuse_below) & !is.na(values) & values < limit$refuse_below) |
-    (!is.na(limit$refuse_above) & !is.na(values) & values > limit$refuse_above) |
-    (isTRUE(limit$whole_number) & !is.na(values) & values != round(values))
+  numbers <- if (is.numeric(values)) values else suppressWarnings(as.numeric(trimws(as.character(values))))
+  outcome <- rep("ok", length(numbers))
+  outcome[is.na(numbers)] <- "missing"
+
+  # A value outside the refusing limits cannot be right, and neither can a
+  # value that is not finite. Where the element takes whole numbers only, a
+  # fraction cannot be right either.
+  outside <- !is.na(numbers) & (
+    !is.finite(numbers) |
+      (!is.na(limit$refuse_below) & numbers < limit$refuse_below) |
+      (!is.na(limit$refuse_above) & numbers > limit$refuse_above) |
+      (limit$field_type == "integer" & numbers != round(numbers))
+  )
   outcome[outside] <- "refuse"
 
   # A value outside the flagging limits is stored and flagged for the manager
   # to check.
-  unusual <- (!is.na(limit$flag_below) & !is.na(values) & values < limit$flag_below) |
-    (!is.na(limit$flag_above) & !is.na(values) & values > limit$flag_above)
+  unusual <- !is.na(numbers) &
+    ((!is.na(limit$flag_below) & numbers < limit$flag_below) |
+       (!is.na(limit$flag_above) & numbers > limit$flag_above))
   outcome[unusual & outcome == "ok"] <- "flag"
 
   outcome
@@ -1336,7 +1512,7 @@ server <- function(input, output, session) {
                          h5(strong(paste0(i, ". ", section))),
                          
                          numericInput(paste0(prefix, "_hr30_input"), 
-                                      "30-second pulse count:", 
+                                      paste0(pulse_label, ":"), 
                                       value = NA,
                                       min = protocol_limit(paste0(prefix, "_hr30"), "refuse_below"),
                                       max = protocol_limit(paste0(prefix, "_hr30"), "refuse_above")),
@@ -1352,7 +1528,7 @@ server <- function(input, output, session) {
                            tagList(
                              hr(),
                              numericInput(paste0(prefix, "_gamescore_input"),
-                                          "Cognitive Test Score:",
+                                          paste0(score_label, ":"),
                                           value = NA,
                                           min = protocol_limit("cognitive_gamescore", "refuse_below"),
                                           max = protocol_limit("cognitive_gamescore", "refuse_above"))
