@@ -215,11 +215,22 @@ next_row_ids <- function(data, n = 1) {
   highest + seq_len(n)
 }
 
+# Writes `object` to `file` by writing it under a name that ends in `.new` and
+# then moving that file onto `file`. The move replaces an old file in one step,
+# so a reader sees the old file or the new one, never part of one.
+write_whole <- function(object, file, writer = saveRDS, ...) {
+  partial <- paste0(file, ".new")
+  writer(object, partial, ...)
+  if (!file.rename(partial, file)) {
+    stop("Could not replace ", file, call. = FALSE)
+  }
+}
+
 # Writes the data table of a project, with the two files derived from it:
 # the record of which submitter keys have been used, and a CSV copy.
 write_project_data <- function(creator_key, data, submitter_keys) {
   project_path <- file.path("projects", creator_key)
-  saveRDS(data, file.path(project_path, "data.rds"))
+  write_whole(data, file.path(project_path, "data.rds"))
   
   submitter_usage <- list()
   if (nrow(data) > 0 && "submitter_key" %in% names(data)) {
@@ -227,12 +238,12 @@ write_project_data <- function(creator_key, data, submitter_keys) {
       submitter_usage[[key]] <- any(data$submitter_key == key, na.rm = TRUE)
     }
   }
-  saveRDS(submitter_usage, file.path(project_path, "submitter_usage.rds"))
+  write_whole(submitter_usage, file.path(project_path, "submitter_usage.rds"))
   
   # The copy is rewritten even when no record is left, so that it never
   # holds records that were deleted.
   if (ncol(data) > 0) {
-    write.csv(data, file.path(project_path, "data_backup.csv"), row.names = FALSE)
+    write_whole(data, file.path(project_path, "data_backup.csv"), write.csv, row.names = FALSE)
   }
 }
 
@@ -314,10 +325,10 @@ save_project <- function(project_name, creator_key, submitter_keys, data, projec
   )
   
   tryCatch({
-    saveRDS(metadata, file.path(project_path, "metadata.rds"))
+    write_whole(metadata, file.path(project_path, "metadata.rds"))
     
     if (!is.null(project_info)) {
-      saveRDS(project_info, file.path(project_path, "project_info.rds"))
+      write_whole(project_info, file.path(project_path, "project_info.rds"))
     }
     
     if (is.null(data)) {
