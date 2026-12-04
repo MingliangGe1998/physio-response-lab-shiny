@@ -192,6 +192,9 @@ read_protocol <- function(path) {
 # is the source, so a limit is changed there and not in this code.
 protocol <- read_protocol(file.path("protocols", "bio3-2025.csv"))
 
+# The name of the platform, as its pages show it.
+platform_name <- "Questionnaire Data Collection and Analysis Platform"
+
 # The questionnaires that come with the app. A new project takes one of these
 # or a protocol file that its creator uploads. The paths are made whole here,
 # while the working folder is the app's own.
@@ -944,7 +947,7 @@ ui <- fluidPage(
   # Fixed header
   div(class = "app-header",
       div(
-        tags$h3("Physiological Response Lab Data Collection and Analysis Platform", 
+        tags$h3(platform_name, 
                 style = "margin: 0; color: #00693e; font-weight: 600;")
       )
   ),
@@ -1112,6 +1115,29 @@ text_summary <- function(data, questionnaire) {
              stringsAsFactors = FALSE)
 }
 
+# The data of a project without what can identify a person, for sharing: the
+# answers to the questions marked as identifiers are left out, the
+# participant ID is replaced by a number in the order of the records, and the
+# time of each record and the submitter key are dropped.
+deidentified_data <- function(data, questionnaire) {
+  kept <- setdiff(intersect(questionnaire$element, names(data)),
+                  questionnaire$element[questionnaire$identifier])
+  cbind(data.frame(participant = seq_len(nrow(data))), data[, kept, drop = FALSE])
+}
+
+# One sentence on what the download without identifiers leaves out.
+deidentified_note <- function(questionnaire) {
+  marked <- questionnaire$label[questionnaire$identifier]
+  questions <- if (length(marked) == 0) {
+    "No question of this questionnaire is marked as an identifier."
+  } else {
+    paste0("Questions marked as identifiers: ", paste(marked, collapse = "; "), ".")
+  }
+  paste("The copy without identifiers gives each participant a number in place of the ID,",
+        "leaves out the time of each record and the answers to the questions marked as",
+        "identifiers.", questions)
+}
+
 server <- function(input, output, session) {
   
   # Reactive values
@@ -1133,13 +1159,21 @@ server <- function(input, output, session) {
       # Home page UI
       tagList(
         div(class = "welcome-section",
-            h1("Physiological Response Lab Data Collection and Analysis Platform")
+            h1(platform_name)
         ),
         
-        # Protocol summary
+        # What the platform does, and its example
         div(class = "protocol-summary",
-            h3("About This System", style = "color: #00693e; margin-bottom: 20px;"),
-            p("This system facilitates data collection for understanding physiological responses to different stimuli. 
+            h3("About This Platform", style = "color: #00693e; margin-bottom: 20px;"),
+            p("This platform hands out a questionnaire, collects the answers and manages the data.
+               A project holds one questionnaire, chosen when the project is made: the BIOL 3
+               activity of 2025, a short example on sleep and study, or a protocol file of your
+               own, one row for each question. The project gives one key to its creator and one
+               to each participant. Answers come in through a form or as a file, each value is
+               checked against the questionnaire, and the creator can see the records, a summary
+               and the export, in full or without identifiers."),
+            h3("The Example: the BIOL 3 Activity", style = "color: #00693e; margin: 25px 0 20px;"),
+            p("This activity facilitates data collection for understanding physiological responses to different stimuli. 
                The activity consists of five experimental sections designed to elicit various physiological and psychological states:"),
             
             div(class = "protocol-section",
@@ -1210,7 +1244,7 @@ server <- function(input, output, session) {
                      div(class = "icon", icon("plus-circle")),
                      h3("New Project Create"),
                      p("Start a new data collection project"),
-                     p("Create a unique project with secure access keys"),
+                     p("Choose the BIOL 3 activity or the example, or upload a questionnaire of your own"),
                      br(),
                      actionButton("createProject", "Create Project", 
                                   class = "btn-dartmouth")
@@ -1284,8 +1318,11 @@ server <- function(input, output, session) {
                 p("Download every record, with one column for each element of the questionnaire."),
                 downloadButton("downloadAllData", "Download Complete Data (CSV)",
                                class = "btn btn-success btn-lg"),
+                downloadButton("downloadDeidentifiedData", "Download Without Identifiers (CSV)",
+                               class = "btn btn-success btn-lg"),
                 downloadButton("downloadProjectProtocol", "Download the Protocol File",
-                               class = "btn btn-default btn-lg")
+                               class = "btn btn-default btn-lg"),
+                p(style = "margin-top: 10px;", deidentified_note(values$questionnaire))
             )
           )
         } else {
@@ -1572,7 +1609,7 @@ server <- function(input, output, session) {
     content = function(file) {
       req(values$tempKeys)
       keys_text <- paste0(
-        "Physiological Response Lab - Access Keys\n",
+        platform_name, " - Access Keys\n",
         "===============================================\n",
         "Project: ", values$tempKeys$project_name, "\n",
         "Generated: ", format(Sys.time(), "%Y-%m-%d %H:%M:%S"), "\n",
@@ -2523,7 +2560,11 @@ server <- function(input, output, session) {
                h4("Export Complete Dataset"),
                p("Download the complete dataset with all variables"),
                downloadButton("downloadAllData", "Download Complete Data (CSV)",
-                              class = "btn btn-success btn-lg")
+                              class = "btn btn-success btn-lg"),
+               br(), br(),
+               downloadButton("downloadDeidentifiedData", "Download Without Identifiers (CSV)",
+                              class = "btn btn-success btn-lg"),
+               p(style = "margin-top: 10px;", deidentified_note(values$questionnaire))
         )
       )
     )
@@ -2571,6 +2612,16 @@ server <- function(input, output, session) {
         select(-any_of(c("row_id", "submitter_key")))
       
       write.csv(complete_data, file, row.names = FALSE)
+    }
+  )
+  
+  # Download the data without what can identify a person
+  output$downloadDeidentifiedData <- downloadHandler(
+    filename = function() {
+      paste0(values$currentProject$name, "_without_identifiers_", Sys.Date(), ".csv")
+    },
+    content = function(file) {
+      write.csv(deidentified_data(values$projectData, values$questionnaire), file, row.names = FALSE)
     }
   )
 }

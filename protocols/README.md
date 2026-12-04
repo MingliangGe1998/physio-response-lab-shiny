@@ -39,6 +39,15 @@ usual range), a table for the choices (how many gave each answer, and their
 share of those who answered), a table for the text questions (how many
 answered), and a chart of one question that the creator picks.
 
+## Data without identifiers
+
+Every project, a project of the 2025 activity included, can download its data
+in full or without identifiers. The copy without identifiers leaves out the
+answers to the elements marked `y` in `identifier`, gives each participant a
+number in place of the participant ID, and leaves out the time of each record.
+Only the creator of the project marks what can identify a person, so a text
+answer that names someone stays in the copy unless its element is marked.
+
 ## Columns
 
 The first four columns are required. Any other column may be left out of the
@@ -55,7 +64,7 @@ not matter.
 | `display` | no | How the form asks it. See the table of types below. Empty means the first way listed for the type. |
 | `choices` | for a choice | The answers of a choice, written as `1, Yes \| 0, No`: a code, a comma and a label for each answer, with a bar between answers. Each code is used once. Only a choice has choices. |
 | `unit` | no | The unit of a number, such as `hours`. |
-| `identifier` | no | `y` for an element whose answers can identify a person, otherwise empty. |
+| `identifier` | no | `y` for an element whose answers can identify a person, such as a name, otherwise empty. The download without identifiers leaves these answers out. |
 | `refuse_below`, `refuse_above` | no | The range a number must be in. A value outside it is refused. |
 | `flag_below`, `flag_above` | no | The usual range of a number. A value outside it is kept and flagged for the person who manages the data to look at. |
 | `position` | no | The order of the elements, 1 for the first. Each number from 1 to the number of elements is used once. Empty in every row means the order of the rows. |
@@ -103,3 +112,5 @@ The columns match these columns of a REDCap data dictionary:
 
 REDCap warns about a value outside Min and Max and still saves it, which is
 what a flag does here. With `@FORCE-MINMAX` it refuses the value instead.
+REDCap can leave out the fields marked `Identifier?` when it exports data, and
+the download without identifiers does the same here.

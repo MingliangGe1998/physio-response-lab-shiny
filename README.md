@@ -1,32 +1,59 @@
-# Physiological Response Lab
+# Questionnaire Data Collection and Analysis Platform
 
-A Shiny app for a classroom activity in which students count their own pulse and rate how they feel at seven points in a class session. The instructor collects the class's data in the app, looks at it there, and gives each student a report that sets their numbers beside the class's.
+A Shiny app for handing out a questionnaire, collecting the answers and managing the data. Anyone can make a project with a questionnaire of their own, give a key to each participant, take answers through a form or as a file, and look at the records, a summary and an export. Each value is checked against the questionnaire when it comes in. The 2025 BIOL 3 activity at Dartmouth comes with the app as a built-in example, to use as it is or to adapt as a template.
 
-I built the app in 2025 as a Research Data Analyst at Dartmouth, for the BIOL 3 class. That year 48 students answered in a Qualtrics survey, and I uploaded the export to the app for the analysis. Students could not yet submit through the app itself. This repository holds that version of the app, the tests written for it before release, and the fixes that followed.
+The app grew from a tool for that activity, and the repository keeps the tool's name. I built the tool in 2025 as a Research Data Analyst at Dartmouth, for the BIOL 3 class. That year 48 students answered in a Qualtrics survey, and I uploaded the export to the app for the analysis. Students could not yet submit through the app itself. Version 1 of this repository holds that tool, the tests written for it before release, and the fixes that followed. Version 2 makes it a platform for any questionnaire.
 
-![Heart rate by section, with the test of each section against baseline](screenshots/analysis.png)
+![Heart rate by section in the BIOL 3 example, with the test of each section against baseline](screenshots/analysis.png)
 
-## The course
+## Writing a questionnaire
+
+A questionnaire is a protocol file: a CSV file in the shape of a REDCap data dictionary, with one row for each question. Four columns are required:
+
+| Column | What it holds |
+|---|---|
+| `element` | The name of the question, which is also its column in the data |
+| `section` | The heading it appears under, which may be empty |
+| `field_type` | `integer`, `number`, `text` or `choice` |
+| `label` | The question as the form asks it |
+
+Other columns give the answers of a choice (`1, Yes | 0, No`), the unit of a number, how the form shows a question (a number box, a slider, a text box, a text area, radio buttons or a list), whether its answers can identify a person, and two ranges for a number: one outside which a value is refused, and a usual range outside which a value is kept and flagged. `protocols/README.md` describes every column and how a value is checked.
+
+The first three lines of the example on sleep and study, `protocols/sleep-habits-2026.csv`:
+
+```
+element,section,field_type,label,display,choices,unit,identifier,refuse_below,refuse_above,flag_below,flag_above,position
+year_in_school,About you,choice,Your year in school,radio,"1, First year | 2, Second year | 3, Third year | 4, Fourth year | 5, Other",,,,,,,1
+sleep_hours,Last night,number,How many hours did you sleep last night?,number,,hours,,0,24,4,11,2
+```
+
+When a project is made, its creator chooses the BIOL 3 activity, this example, or a file of their own, which the app checks before it makes the project. A file with a problem makes no project, and the message names the problems it finds and where each one is. The same dialog offers the two files and a blank file to start from.
+
+## What the app does
+
+A project holds one questionnaire. Creating a project gives its creator a creator key and one submitter key for each expected participant. The project keeps its own copy of the protocol file, so a later change to a file in `protocols/` does not change it.
+
+Answers come in through a form, one participant at a time, or as a CSV or Excel file for the whole group. A survey export can be uploaded as it is. The app drops the extra header rows, reads a `netid` column as the participant ID, and keeps the ID and the columns of the questionnaire. Names, e-mail addresses, IP addresses and coordinates in the file are not stored unless the questionnaire asks for them.
+
+A value that cannot be right is refused on the form and in an upload: a number outside its refusing range, a fraction where a whole number is asked for, or a code that is not one of the answers of a choice. An upload that holds such a value is not stored at all, and the message lists each such value with its participant ID and column, up to ten of them. A value outside the usual range is stored and flagged.
+
+A participant with a submitter key can enter their own record once. Several people can work in one project at the same time, because every change is written to the project file at once: the app takes a file lock, reads the file again, applies the change and writes the result. A file is written under another name first and then moved into place in one step, so a project that is opened during a save is never read half written.
+
+For the creator the app shows the records, a summary of the answers and an export. The summary has a table for the numbers, one for the choices and one for the text questions, and a chart of one question. The export comes in full or without identifiers. The copy without identifiers leaves out the answers to the questions marked as identifiers, gives each participant a number in place of the ID, and leaves out the time of each record.
+
+## The BIOL 3 example
+
+### The course
 
 BIOL 3 at Dartmouth, Mindful Physiology, is a human physiology course that includes mindfulness practice. The course and a pilot study of it in the spring term of 2023, before this app was built, are described in:
 
 Zhuoya Zhang, Brother Chân Pháp Lưu and Diane Gilbert-Diamond (2024). [Acceptability, engagement, and preliminary efficacy of a college human physiology course with integrated mindfulness practice to support student wellbeing](https://doi.org/10.3389/fpsyg.2024.1365778). *Frontiers in Psychology* 15, 1365778.
 
-## The activity
+### The activity
 
-The app calls the seven points sections and names them Pre-Quiz, Post-Quiz, Baseline, City Sounds and Images, Nature Sounds and Images, Cognitive Test and Guided Meditation. At the end of each one a student counts their pulse for 30 seconds and rates six things from 1 to 10: overall stress, tension in the neck and shoulders, tension in the chest and stomach, sweatiness, how raised their heart rate and breathing are, and dryness of the mouth. The cognitive test also gives a score.
+In the activity, students count their own pulse and rate how they feel at seven points in a class session. The app calls these points sections and names them Pre-Quiz, Post-Quiz, Baseline, City Sounds and Images, Nature Sounds and Images, Cognitive Test and Guided Meditation. At the end of each one a student counts their pulse for 30 seconds and rates six things from 1 to 10: overall stress, tension in the neck and shoulders, tension in the chest and stomach, sweatiness, how raised their heart rate and breathing are, and dryness of the mouth. The cognitive test also gives a score.
 
-## What the app does
-
-A project holds one class. Creating a project gives the instructor a creator key and one submitter key for each expected participant.
-
-Data comes in through a form, one participant at a time, or as a CSV or Excel file for the whole class. A survey export can be uploaded as it is. The app drops the extra header rows, reads a `netid` column as the participant ID, and keeps the ID and the 50 columns of the protocol. Names, e-mail addresses, IP addresses and coordinates in the file are not stored.
-
-The app checks each value against the 2025 protocol, kept in `protocols/bio3-2025.csv`, which gives for each of the 50 columns its section, its unit and its limits. A value that cannot be right is refused on the form and in an upload: a pulse count below 0, a rating outside 1 to 10, a cognitive score above 80, or a fraction in any of them. An upload that holds such a value is not stored at all, and the message lists each such value with its participant ID and column, up to ten of them. With each pulse count the form shows its usual range, 20 to 60 beats in 30 seconds.
-
-A student with a submitter key can enter their own record once. Several people can work in one project at the same time, because every change is written to the project file at once: the app takes a file lock, reads the file again, applies the change and writes the result. A file is written under another name first and then moved into place in one step, so a project that is opened during a save is never read half written.
-
-For the instructor the app shows how complete the data is, each participant's heart rate in beats per minute, box plots of heart rate and of each rating by section, and a Wilcoxon signed-rank test of each section against baseline. It writes an HTML report for any participant, with their values beside the class mean, and it exports the whole table as CSV.
+A project of this activity keeps the screens made for it. The app shows how complete the data is, each participant's heart rate in beats per minute, box plots of heart rate and of each rating by section, and a Wilcoxon signed-rank test of each section against baseline. It writes an HTML report for any participant, with their values beside the class mean. The activity's protocol file, `protocols/bio3-2025.csv`, refuses a pulse count below 0, a rating outside 1 to 10, a cognitive score above 80, or a fraction in any of them. With each pulse count the form shows its usual range, 20 to 60 beats in 30 seconds. A changed copy of the BIOL 3 file counts as another questionnaire and gets the screens that any other questionnaire gets.
 
 ![Individual report](screenshots/report.png)
 
@@ -47,7 +74,7 @@ Download or clone the repository and start the app from R:
 shiny::runApp("path/to/physio-response-lab-shiny")
 ```
 
-To try it, create a project, choose File Upload, and upload `data/simulated_bio3_data.csv`.
+To try it, create a project with the BIOL 3 activity, choose File Upload, and upload `data/simulated_bio3_data.csv`. To try a questionnaire of your own, download the example or the blank file in the dialog that creates a project, fill it in, and upload it in the same dialog.
 
 It was tested with R 4.5.0 and Shiny 1.11.1 on macOS, and with R 4.3.3 and Shiny 1.8.0 on Linux.
 
@@ -55,7 +82,7 @@ It was tested with R 4.5.0 and Shiny 1.11.1 on macOS, and with R 4.3.3 and Shiny
 
 `data/simulated_bio3_data.csv` holds 50 simulated participants in the layout of the class's survey export. No data from the class is in this repository.
 
-The app writes its projects to a `projects/` folder next to `app.R`, and that folder is listed in `.gitignore`. On a host that does not keep files between restarts, the projects are lost when the app restarts.
+The app writes its projects to a `projects/` folder next to `app.R`, and that folder is listed in `.gitignore`. Each project folder holds the data and a copy of the project's protocol file. On a host that does not keep files between restarts, the projects are lost when the app restarts.
 
 Anyone who has a key can use it. The app has no accounts or passwords.
 
@@ -87,6 +114,8 @@ The first commit is the app as it was used with the class in 2025. The second ad
 The commits after that fix these defects, one or a few in each commit, and the test for a defect passes from the commit that fixes it. The other commits fix two smaller problems found along the way, prepare the public version, rename the defect tests and add this README.
 
 That is version 1.0.0, tagged `v1.0.0`. Version 1.1.0 adds the protocol file and the check of each value against it, keeps the simulated cognitive scores and the example values of the upload template within the score's limit of 80, writes the files of a project whole, and adds tests for each of these.
+
+Version 2.0.0 makes the app a platform for any questionnaire. It adds the format of a protocol file with four types of question, a questionnaire for each project, the form, upload, summary and export built from that file, the download without identifiers, and tests for each of these. One result changes for the BIOL 3 activity: a value that is not finite, such as `Inf`, is now refused where it was flagged.
 
 ## Acknowledgement
 

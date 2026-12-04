@@ -1,0 +1,24 @@
+# The pages name the platform, and the BIOL 3 activity is its example.
+
+test_that("the header and the home page name the platform and its example", {
+  expect_equal(app$platform_name, "Questionnaire Data Collection and Analysis Platform")
+  expect_true(grepl(app$platform_name, as.character(app$ui), fixed = TRUE))
+  shiny::testServer(app$server, {
+    home <- as.character(output$mainUI$html)
+    for (part in c(app$platform_name, "About This Platform", "The Example: the BIOL 3 Activity",
+                   "a protocol file of your", "in full or without identifiers")) {
+      expect_true(grepl(part, home, fixed = TRUE), info = part)
+    }
+    expect_false(grepl("Physiological Response Lab", home, fixed = TRUE))
+  })
+})
+
+test_that("the file of keys is headed with the name of the platform", {
+  local_workdir()
+  shiny::testServer(app$server, {
+    create_project(session, participants = 2)
+    keys <- readLines(output$downloadKeys)
+    expect_equal(keys[1], paste(app$platform_name, "- Access Keys"))
+    expect_true(any(grepl("Participant 2: ", keys, fixed = TRUE)))
+  })
+})
