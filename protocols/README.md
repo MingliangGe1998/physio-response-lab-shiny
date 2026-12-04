@@ -39,6 +39,24 @@ usual range), a table for the choices (how many gave each answer, and their
 share of those who answered), a table for the text questions (how many
 answered), and a chart of one question that the creator picks.
 
+## Versions of a questionnaire
+
+A project keeps the version of its questionnaire that it was made with while
+it collects data. Its creator can move it to a new version by uploading the
+protocol file of that version in the section Questionnaire Versions. Before
+anything changes, the app shows what the upgrade would do. The answers to the
+questions that stay are carried over and converted to their new type, a new
+question is empty in every record, and the answers to a removed question are
+kept in a file of the version being left. Every stored answer is checked
+against the new version, and the upgrade is not made while the new version
+refuses one of them. The summary and the export follow the new version.
+
+The project folder keeps the protocol file of each version in `versions/`,
+and its history records when each version began, how many records the
+project held then, and which questions it added and removed. A page that was
+opened before an upgrade saves no record afterwards; it asks to open the
+project again.
+
 ## Data without identifiers
 
 Every project, a project of the 2025 activity included, can download its data

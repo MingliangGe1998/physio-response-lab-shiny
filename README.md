@@ -39,6 +39,8 @@ A value that cannot be right is refused on the form and in an upload: a number o
 
 A participant with a submitter key can enter their own record once. Several people can work in one project at the same time, because every change is written to the project file at once: the app takes a file lock, reads the file again, applies the change and writes the result. A file is written under another name first and then moved into place in one step, so a project that is opened during a save is never read half written.
 
+A project stays on the version of its questionnaire that it was made with. Its creator can move it to a new version: the app shows first what would change, carries the answers over to the questions that stay, refuses the upgrade while the new version would refuse a stored answer, and keeps every earlier version and the answers to removed questions in the project folder.
+
 For the creator the app shows the records, a summary of the answers and an export. The summary has a table for the numbers, one for the choices and one for the text questions, and a chart of one question. The export comes in full or without identifiers. The copy without identifiers leaves out the answers to the questions marked as identifiers, gives each participant a number in place of the ID, and leaves out the time of each record.
 
 ## The BIOL 3 example
@@ -82,7 +84,7 @@ It was tested with R 4.5.0 and Shiny 1.11.1 on macOS, and with R 4.3.3 and Shiny
 
 `data/simulated_bio3_data.csv` holds 50 simulated participants in the layout of the class's survey export. No data from the class is in this repository.
 
-The app writes its projects to a `projects/` folder next to `app.R`, and that folder is listed in `.gitignore`. Each project folder holds the data and a copy of the project's protocol file. On a host that does not keep files between restarts, the projects are lost when the app restarts.
+The app writes its projects to a `projects/` folder next to `app.R`, and that folder is listed in `.gitignore`. Each project folder holds the data, a copy of the project's protocol file and, after an upgrade, the earlier versions. On a host that does not keep files between restarts, the projects are lost when the app restarts.
 
 Anyone who has a key can use it. The app has no accounts or passwords.
 
@@ -115,7 +117,7 @@ The commits after that fix these defects, one or a few in each commit, and the t
 
 That is version 1.0.0, tagged `v1.0.0`. Version 1.1.0 adds the protocol file and the check of each value against it, keeps the simulated cognitive scores and the example values of the upload template within the score's limit of 80, writes the files of a project whole, and adds tests for each of these.
 
-Version 2.0.0 makes the app a platform for any questionnaire. It adds the format of a protocol file with four types of question, a questionnaire for each project, the form, upload, summary and export built from that file, the download without identifiers, and tests for each of these. One result changes for the BIOL 3 activity: a value that is not finite, such as `Inf`, is now refused where it was flagged.
+Version 2.0.0 makes the app a platform for any questionnaire. It adds the format of a protocol file with four types of question, a questionnaire for each project, the form, upload, summary and export built from that file, the download without identifiers, versions of a questionnaire with an upgrade that moves the data to the new version, and tests for each of these. One result changes for the BIOL 3 activity: a value that is not finite, such as `Inf`, is now refused where it was flagged.
 
 ## Acknowledgement
 

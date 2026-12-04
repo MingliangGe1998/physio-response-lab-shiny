@@ -508,9 +508,18 @@ update_project_data <- function(creator_key, change) {
 
 # Adds records to a project. If one of the IDs is already in the project,
 # nothing is added and the IDs in question are returned in `duplicates`.
-add_records <- function(creator_key, records) {
+# When `questionnaire` is given and the project has moved to another version
+# of its questionnaire since, nothing is added and `stale` is TRUE, because
+# the records follow the version they were entered with.
+add_records <- function(creator_key, records, questionnaire = NULL) {
   duplicates <- character()
+  stale <- FALSE
   data <- update_project_data(creator_key, function(current) {
+    if (!is.null(questionnaire) &&
+        !identical(questionnaire, read_project_questionnaire(creator_key))) {
+      stale <<- TRUE
+      return(NULL)
+    }
     duplicates <<- unique(records$id[tolower(records$id) %in% tolower(current$id)])
     if (length(duplicates) > 0) {
       return(NULL)
@@ -518,7 +527,123 @@ add_records <- function(creator_key, records) {
     records$row_id <- next_row_ids(current, nrow(records))
     rbind(current, records)
   })
-  list(added = length(duplicates) == 0, duplicates = duplicates, data = data)
+  list(added = !stale && length(duplicates) == 0, duplicates = duplicates, data = data,
+       stale = stale)
+}
+
+# The versions of a project's questionnaire, oldest first: the number of each,
+# when it began, how many records the project held then, and the questions it
+# added and removed. A project that has never been upgraded is at version 1.
+read_version_history <- function(creator_key) {
+  path <- file.path("projects", creator_key, "history.rds")
+  if (file.exists(path)) {
+    return(readRDS(path))
+  }
+  metadata_path <- file.path("projects", creator_key, "metadata.rds")
+  began <- if (file.exists(metadata_path)) readRDS(metadata_path)$created_date else NULL
+  data.frame(version = 1L, began = if (is.null(began)) as.POSIXct(NA) else began,
+             records = 0L, added = "", removed = "", stringsAsFactors = FALSE)
+}
+
+# The records of a project in the shape of another version of its
+# questionnaire: the answers to the questions that stay are carried over and
+# converted to their new type, a new question is empty in every record, and a
+# removed question is left out. The ID, the time and the submitter key stay.
+migrate_data <- function(data, new) {
+  if (ncol(data) == 0) {
+    return(data)
+  }
+  base <- intersect(c("row_id", "id", "timestamp", "submitter_key"), names(data))
+  migrated <- data[, base, drop = FALSE]
+  for (i in seq_len(nrow(new))) {
+    element <- new$element[i]
+    numeric <- is_numeric_type(new$field_type[i])
+    if (!element %in% names(data)) {
+      migrated[[element]] <- if (numeric) rep(NA_real_, nrow(data)) else rep(NA_character_, nrow(data))
+    } else if (numeric) {
+      migrated[[element]] <- safe_numeric_conversion(as.character(data[[element]]))
+    } else {
+      text <- trimws(as.character(data[[element]]))
+      text[text == ""] <- NA
+      migrated[[element]] <- text
+    }
+  }
+  migrated
+}
+
+# What moving the records of a project to another version of its
+# questionnaire would do: the questions kept, added and removed, the records
+# in their new shape, how many answers would be outside the usual range, and
+# the message about any answer that the new version refuses, or NULL. An
+# upgrade is made only when no answer is refused, as an upload with such a
+# value is not stored.
+plan_upgrade <- function(data, old, new) {
+  migrated <- migrate_data(data, new)
+  flagged <- 0
+  if (nrow(migrated) > 0) {
+    for (element in new$element) {
+      flagged <- flagged + sum(check_values(migrated[[element]], element, new) == "flag")
+    }
+  }
+  list(
+    kept = intersect(old$element, new$element),
+    added = setdiff(new$element, old$element),
+    removed = setdiff(old$element, new$element),
+    data = migrated,
+    flagged = flagged,
+    refused = if (nrow(migrated) > 0) refused_message(migrated, upload = TRUE, questionnaire = new)
+  )
+}
+
+# Moves a project to the version of its questionnaire in the protocol file at
+# `new_path`. Under the lock of the project's data, the plan is made again
+# from the records on disk; when no answer is refused, the version being
+# left, the answers to its removed questions and the new version are kept in
+# the folder `versions`, the history gains a row, and the protocol file and
+# the records are replaced. Returns whether it upgraded, and else why not.
+upgrade_questionnaire <- function(creator_key, new_path) {
+  new <- read_protocol(new_path)
+  project_path <- file.path("projects", creator_key)
+  versions_path <- file.path(project_path, "versions")
+  result <- list(upgraded = FALSE, same = FALSE, refused = NULL, plan = NULL)
+  data <- update_project_data(creator_key, function(current) {
+    old <- read_project_questionnaire(creator_key)
+    if (identical(old, new)) {
+      result$same <<- TRUE
+      return(NULL)
+    }
+    plan <- plan_upgrade(current, old, new)
+    result$plan <<- plan
+    if (!is.null(plan$refused)) {
+      result$refused <<- plan$refused
+      return(NULL)
+    }
+    history <- read_version_history(creator_key)
+    version <- max(history$version)
+    dir.create(versions_path, showWarnings = FALSE)
+    stored <- file.path(project_path, "protocol.csv")
+    write_whole(if (file.exists(stored)) stored else builtin_questionnaires$bio3$path,
+                file.path(versions_path, paste0("protocol_v", version, ".csv")), copy_file)
+    removed_columns <- intersect(plan$removed, names(current))
+    if (length(removed_columns) > 0 && nrow(current) > 0) {
+      write_whole(current[, c("id", removed_columns), drop = FALSE],
+                  file.path(versions_path, paste0("removed_v", version, ".csv")),
+                  write.csv, row.names = FALSE)
+    }
+    write_whole(new_path, file.path(versions_path, paste0("protocol_v", version + 1, ".csv")),
+                copy_file)
+    history <- rbind(history, data.frame(
+      version = version + 1L, began = Sys.time(), records = nrow(current),
+      added = paste(plan$added, collapse = ", "), removed = paste(plan$removed, collapse = ", "),
+      stringsAsFactors = FALSE
+    ))
+    write_whole(history, file.path(project_path, "history.rds"))
+    write_whole(new_path, stored, copy_file)
+    result$upgraded <<- TRUE
+    plan$data
+  })
+  result$data <- data
+  result
 }
 
 # Deletes one record from a project.
@@ -1150,7 +1275,9 @@ server <- function(input, output, session) {
     accessType = NULL,  # "creator" or "submitter"
     submitterKey = NULL,  # Store current submitter key
     continueAddingData = FALSE,  # Flag for continuous data addition
-    questionnaire = protocol  # The questionnaire of the open project
+    questionnaire = protocol,  # The questionnaire of the open project
+    versionHistory = NULL,  # The versions of that questionnaire
+    upgradePlan = NULL  # What an upgrade to a new version would do
   )
   
   # Main UI renderer: single page workflow
@@ -1171,7 +1298,9 @@ server <- function(input, output, session) {
                own, one row for each question. The project gives one key to its creator and one
                to each participant. Answers come in through a form or as a file, each value is
                checked against the questionnaire, and the creator can see the records, a summary
-               and the export, in full or without identifiers."),
+               and the export, in full or without identifiers. A project keeps the version of
+               its questionnaire that it was made with, and its creator can move it to a new
+               version with its data."),
             h3("The Example: the BIOL 3 Activity", style = "color: #00693e; margin: 25px 0 20px;"),
             p("This activity facilitates data collection for understanding physiological responses to different stimuli. 
                The activity consists of five experimental sections designed to elicit various physiological and psychological states:"),
@@ -1323,6 +1452,10 @@ server <- function(input, output, session) {
                 downloadButton("downloadProjectProtocol", "Download the Protocol File",
                                class = "btn btn-default btn-lg"),
                 p(style = "margin-top: 10px;", deidentified_note(values$questionnaire))
+            ),
+            div(class = "section-container",
+                h2(class = "section-header", icon("history"), " Questionnaire Versions"),
+                uiOutput("versionsSection")
             )
           )
         } else {
@@ -1350,6 +1483,12 @@ server <- function(input, output, session) {
             div(class = "section-container",
                 h2(class = "section-header", icon("file-pdf"), " Report Generation"),
                 uiOutput("reportGeneration")
+            ),
+            
+            # Questionnaire Versions Section
+            div(class = "section-container",
+                h2(class = "section-header", icon("history"), " Questionnaire Versions"),
+                uiOutput("versionsSection")
             )
           )
         }
@@ -1530,6 +1669,7 @@ server <- function(input, output, session) {
     values$accessType <- "creator"
     values$continueAddingData <- TRUE  # Enter edit mode immediately
     values$questionnaire <- questionnaire
+    values$upgradePlan <- NULL
     
     # Store keys for download
     values$tempKeys <- list(
@@ -1540,6 +1680,7 @@ server <- function(input, output, session) {
     
     save_project(input$className, creator_key, submitter_keys, data.frame(), project_info,
                  questionnaire_path)
+    values$versionHistory <- read_version_history(creator_key)
     
     removeModal()
     
@@ -1660,6 +1801,8 @@ server <- function(input, output, session) {
       values$projectData <- if(is.null(project_data$data)) data.frame() else project_data$data
       values$accessType <- project_data$access_type
       values$questionnaire <- project_data$questionnaire
+      values$versionHistory <- read_version_history(project_data$metadata$creator_key)
+      values$upgradePlan <- NULL
       
       if (project_data$access_type == "submitter") {
         values$submitterKey <- project_data$submitter_key
@@ -1730,6 +1873,160 @@ server <- function(input, output, session) {
     })
   }
   
+  # Said when a record was entered with a version of the questionnaire that
+  # the project has left since the page was opened.
+  stale_message <- paste("The questionnaire of this project has moved to a new version since you",
+                         "opened it, so nothing was saved. Close the project and open it again",
+                         "to use the new version.")
+  
+  # The versions of the questionnaire, and the upgrade to a new one
+  output$versionsSection <- renderUI({
+    req(values$accessType == "creator", values$versionHistory)
+    history <- values$versionHistory
+    tagList(
+      p(paste0("This project uses version ", max(history$version), " of its questionnaire. ",
+               "A record entered on a page opened before an upgrade is not saved.")),
+      tableOutput("versionTable"),
+      fluidRow(
+        column(4, selectInput("versionChoice", "Version:", choices = rev(history$version))),
+        column(8, br(),
+               downloadButton("downloadVersionProtocol", "Download Its Protocol File",
+                              class = "btn btn-default"),
+               uiOutput("removedAnswersButton", inline = TRUE))
+      ),
+      h4("Upgrade to a New Version"),
+      p("Upload the protocol file of the new version. The app shows what the upgrade would do",
+        "before anything changes: the answers to the questions that stay are carried over, a",
+        "new question is empty in every record, and the answers to a removed question are kept",
+        "in a file of the version being left."),
+      fileInput("upgradeFile", "Protocol file of the new version (CSV):", accept = ".csv"),
+      actionButton("previewUpgrade", "Check the New Version", class = "btn btn-primary"),
+      uiOutput("upgradePlan")
+    )
+  })
+  
+  output$versionTable <- renderTable({
+    req(values$versionHistory)
+    history <- values$versionHistory
+    data.frame(
+      Version = history$version,
+      Began = ifelse(is.na(history$began), "", format(history$began, "%Y-%m-%d %H:%M")),
+      `Records Then` = history$records,
+      `Questions Added` = history$added,
+      `Questions Removed` = history$removed,
+      check.names = FALSE
+    )
+  })
+  
+  # The file of a version, and of the answers that leaving it removed
+  version_file <- function(name) {
+    file.path("projects", values$currentProject$creator_key, "versions", name)
+  }
+  output$removedAnswersButton <- renderUI({
+    req(input$versionChoice)
+    if (file.exists(version_file(paste0("removed_v", input$versionChoice, ".csv")))) {
+      downloadButton("downloadRemovedAnswers", "Download the Answers It Removed",
+                     class = "btn btn-default")
+    }
+  })
+  output$downloadVersionProtocol <- downloadHandler(
+    filename = function() paste0(values$currentProject$name, "_protocol_v", input$versionChoice, ".csv"),
+    content = function(file) {
+      kept <- version_file(paste0("protocol_v", input$versionChoice, ".csv"))
+      current <- file.path("projects", values$currentProject$creator_key, "protocol.csv")
+      source <- if (file.exists(kept)) kept else if (file.exists(current)) current
+                else builtin_questionnaires$bio3$path
+      copy_file(source, file)
+    }
+  )
+  output$downloadRemovedAnswers <- downloadHandler(
+    filename = function() paste0(values$currentProject$name, "_removed_v", input$versionChoice, ".csv"),
+    content = function(file) {
+      copy_file(version_file(paste0("removed_v", input$versionChoice, ".csv")), file)
+    }
+  )
+  
+  observeEvent(input$previewUpgrade, {
+    req(values$accessType == "creator")
+    values$upgradePlan <- NULL
+    if (is.null(input$upgradeFile)) {
+      showNotification("Please choose the protocol file of the new version", type = "error")
+      return()
+    }
+    key <- values$currentProject$creator_key
+    new <- tryCatch(read_protocol(input$upgradeFile$datapath), error = function(e) {
+      showNotification(conditionMessage(e), type = "error", duration = NULL)
+      NULL
+    })
+    if (is.null(new)) {
+      return()
+    }
+    current <- read_project_questionnaire(key)
+    if (identical(current, new)) {
+      showNotification("This file is the version that the project uses now.", type = "warning")
+      return()
+    }
+    values$upgradePlan <- list(
+      plan = plan_upgrade(read_project_data(key), current, new),
+      path = input$upgradeFile$datapath,
+      version = max(values$versionHistory$version) + 1
+    )
+  })
+  
+  output$upgradePlan <- renderUI({
+    req(values$upgradePlan)
+    plan <- values$upgradePlan$plan
+    listed <- function(x) if (length(x) == 0) "none" else paste(x, collapse = ", ")
+    div(style = "margin-top: 15px;",
+        h5(paste("What the upgrade to version", values$upgradePlan$version, "would do")),
+        tags$ul(
+          tags$li(paste("Records:", nrow(plan$data))),
+          tags$li(paste("Questions kept, with their answers:", length(plan$kept))),
+          tags$li(paste("Questions added, empty in every record:", listed(plan$added))),
+          tags$li(paste("Questions removed, their answers kept in a file:", listed(plan$removed))),
+          tags$li(paste("Answers outside the usual range of the new version:", plan$flagged))
+        ),
+        if (!is.null(plan$refused)) {
+          div(class = "alert alert-danger",
+              p("The upgrade cannot be made, because the new version refuses answers that the",
+                "project holds. Change the new version or those records first."),
+              p(plan$refused))
+        } else {
+          actionButton("confirmUpgrade", paste("Upgrade to Version", values$upgradePlan$version),
+                       class = "btn btn-success")
+        }
+    )
+  })
+  
+  observeEvent(input$confirmUpgrade, {
+    req(values$accessType == "creator", values$upgradePlan)
+    key <- values$currentProject$creator_key
+    result <- try_save(upgrade_questionnaire(key, values$upgradePlan$path))
+    if (is.null(result)) {
+      return()
+    }
+    if (result$same) {
+      values$upgradePlan <- NULL
+      showNotification("This file is the version that the project uses now.", type = "warning")
+      return()
+    }
+    if (!result$upgraded) {
+      # The records changed since the check, and the new version refuses
+      # some of them now
+      values$upgradePlan$plan <- result$plan
+      showNotification("The upgrade was not made. See the answers that the new version refuses.",
+                       type = "error")
+      return()
+    }
+    values$questionnaire <- read_project_questionnaire(key)
+    values$projectData <- result$data
+    values$versionHistory <- read_version_history(key)
+    values$upgradePlan <- NULL
+    shinyjs::reset("upgradeFile")
+    showNotification(paste("The project now uses version", max(values$versionHistory$version),
+                           "of its questionnaire."), type = "message")
+  })
+  
   # Reload the project data from disk. Every change is written when it is
   # made, so there is nothing to save; this shows what others have submitted.
   observeEvent(input$refreshProject, {
@@ -1749,6 +2046,8 @@ server <- function(input, output, session) {
     values$submitterKey <- NULL
     values$continueAddingData <- FALSE
     values$questionnaire <- protocol
+    values$versionHistory <- NULL
+    values$upgradePlan <- NULL
   })
   
   # Upload interface
@@ -2005,11 +2304,15 @@ server <- function(input, output, session) {
     
     # Add the record to the project file. The duplicate check is made there,
     # against the records on disk.
-    result <- try_save(add_records(values$currentProject$creator_key, new_row))
+    result <- try_save(add_records(values$currentProject$creator_key, new_row, questionnaire))
     if (is.null(result)) {
       return()
     }
     values$projectData <- result$data
+    if (result$stale) {
+      showNotification(stale_message, type = "error", duration = NULL)
+      return()
+    }
     if (!result$added) {
       showNotification("This ID already exists in the project!", type = "error")
       return()
@@ -2123,8 +2426,12 @@ server <- function(input, output, session) {
       
       # Add the records to the project file. The duplicate check is made
       # there, against the records on disk.
-      result <- add_records(values$currentProject$creator_key, df)
+      result <- add_records(values$currentProject$creator_key, df, values$questionnaire)
       values$projectData <- result$data
+      if (result$stale) {
+        showNotification(stale_message, type = "error", duration = NULL)
+        return()
+      }
       if (!result$added) {
         showNotification(paste("Duplicate IDs found:", paste(result$duplicates, collapse = ", ")), 
                          type = "error")
