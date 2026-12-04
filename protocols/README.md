@@ -9,10 +9,29 @@ Two files are here:
 
 - `bio3-2025.csv` is the protocol of the 2025 BIOL 3 activity: 50 elements over
   seven sections, a pulse count and six ratings in each, and one cognitive test
-  score. The app reads this file when it starts.
+  score.
 - `sleep-habits-2026.csv` is a short example we wrote ourselves about sleep and
   study. It is not a validated scale. It uses each type and each way of showing
-  a question, and the tests read it.
+  a question.
+
+## A project and its questionnaire
+
+Whoever makes a project chooses its questionnaire: one of the two files here,
+or a protocol file of their own, which they upload. The app checks an uploaded
+file before it makes the project, and names the problems it finds. The dialog
+also offers the two files and a blank file to start from.
+
+The project keeps its own copy of the file, as `protocol.csv` in its folder, so
+a later change to a file here does not change a project that exists. A project
+made before a questionnaire could be chosen has no copy, and its questionnaire
+is the 2025 activity.
+
+A project whose file holds the same as `bio3-2025.csv` has the screens made
+for that activity: the form with the heart rate, the analysis and the reports.
+Any other questionnaire, a changed copy of that file among them, gets screens
+built from its file: a form with one box for each section, an upload with a
+template of its columns, a table of the records, and the export of the data
+and of the protocol file.
 
 ## Columns
 
@@ -45,8 +64,9 @@ not matter.
 | `choice` | `radio`, `dropdown` | it is one of the codes |
 
 A slider needs both `refuse_below` and `refuse_above`, which become its ends.
-Only a number has limits. A value equal to a limit is inside it, and an empty
-limit refuses and flags nothing.
+It starts in the middle of its range and always gives a value, so its element
+is never missing on the form. Only a number has limits. A value equal to a
+limit is inside it, and an empty limit refuses and flags nothing.
 
 ## How a value is checked
 
@@ -55,7 +75,9 @@ Each value ends up as missing, refused, flagged or accepted.
 - An empty value is missing, whatever the type.
 - For a number, text that is not a number is missing, and so is `NaN`. A value
   that is not finite, such as `Inf`, is refused.
-- A choice is compared with its codes as text, so `01` is not the code `1`.
+- A choice is compared with its codes as text, so `01` is not the code `1`. It
+  is stored as its code, and an uploaded CSV file is read as text for this
+  reason.
 
 ## Where the columns come from
 

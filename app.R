@@ -192,6 +192,23 @@ read_protocol <- function(path) {
 # is the source, so a limit is changed there and not in this code.
 protocol <- read_protocol(file.path("protocols", "bio3-2025.csv"))
 
+# The questionnaires that come with the app. A new project takes one of these
+# or a protocol file that its creator uploads. The paths are made whole here,
+# while the working folder is the app's own.
+builtin_questionnaires <- list(
+  bio3 = list(label = "BIOL 3 activity, 2025",
+              path = normalizePath(file.path("protocols", "bio3-2025.csv"))),
+  sleep = list(label = "Example: sleep and study",
+               path = normalizePath(file.path("protocols", "sleep-habits-2026.csv")))
+)
+
+# A project of the 2025 activity keeps the screens made for it: the form with
+# the heart rate, the analysis and the reports. Any other questionnaire, a
+# changed copy of the 2025 file among them, gets screens built from its file.
+is_bio3 <- function(questionnaire) {
+  identical(questionnaire, protocol)
+}
+
 # Sorts each value of one element into "missing", "refuse", "flag" or "ok",
 # using that element of the protocol. Spaces around a value are removed first,
 # and an empty value is missing. For a number, text that is not a number and
@@ -246,13 +263,14 @@ protocol_limit <- function(element, column) {
   protocol[[column]][protocol$element == element]
 }
 
-# Describes the values that cannot be right, in the order of the protocol's
-# elements. `records` is a table with a column `id`, and only its columns that
-# the protocol names are checked. Returns NULL when no value is refused.
-refused_message <- function(records, upload = FALSE) {
+# Describes the values that cannot be right, in the order of the
+# questionnaire's elements. `records` is a table with a column `id`, and only
+# its columns that the questionnaire names are checked. Returns NULL when no
+# value is refused.
+refused_message <- function(records, upload = FALSE, questionnaire = protocol) {
   entries <- character()
-  for (element in protocol$element[protocol$element %in% names(records)]) {
-    outcome <- check_values(records[[element]], element)
+  for (element in questionnaire$element[questionnaire$element %in% names(records)]) {
+    outcome <- check_values(records[[element]], element, questionnaire)
     for (row in which(outcome == "refuse")) {
       entry <- paste0(element, " = ", paste(records[[element]][row]))
       if (upload) {
@@ -360,27 +378,54 @@ safe_numeric_conversion <- function(x) {
   return(result)
 }
 
-# Columns that hold the measurements of the protocol: a pulse count and six
-# ratings for each section, and the cognitive test score.
-protocol_columns <- function() {
-  columns <- character()
-  for (prefix in section_prefixes) {
-    columns <- c(columns, paste0(prefix, "_hr30"), paste0(prefix, "_", names(affect_measures)))
-  }
-  c(columns, "cognitive_gamescore")
+# The columns of the data that hold the answers: one for each element of the
+# questionnaire, in its order.
+protocol_columns <- function(questionnaire = protocol) {
+  questionnaire$element
 }
 
-# Reduces an uploaded table to the participant ID and the protocol columns.
-# A survey export also carries IP addresses, names, e-mail addresses and
-# coordinates; none of these is stored. A protocol column that the file lacks
-# is added as missing, so an uploaded record has the same columns as a record
-# entered by hand.
-keep_protocol_columns <- function(df) {
+# Whether an element holds a number, and so is stored as one.
+is_numeric_type <- function(field_type) {
+  field_type %in% c("integer", "number")
+}
+
+# Reduces an uploaded table to the participant ID and the columns of the
+# questionnaire. A survey export also carries IP addresses, names, e-mail
+# addresses and coordinates; none of these is stored. A column that the file
+# lacks is added as missing, so an uploaded record has the same columns as a
+# record entered by hand. A number is stored as a number, and a text or a
+# choice as text without the spaces around it.
+keep_protocol_columns <- function(df, questionnaire = protocol) {
   kept <- data.frame(id = trimws(as.character(df$id)), stringsAsFactors = FALSE)
-  for (col in protocol_columns()) {
-    kept[[col]] <- if (col %in% names(df)) safe_numeric_conversion(df[[col]]) else NA_real_
+  for (i in seq_len(nrow(questionnaire))) {
+    col <- questionnaire$element[i]
+    numeric <- is_numeric_type(questionnaire$field_type[i])
+    if (!col %in% names(df)) {
+      kept[[col]] <- if (numeric) NA_real_ else NA_character_
+    } else if (numeric) {
+      kept[[col]] <- safe_numeric_conversion(df[[col]])
+    } else {
+      text <- trimws(as.character(df[[col]]))
+      text[text == ""] <- NA
+      kept[[col]] <- text
+    }
   }
   kept
+}
+
+# Copies a file; used to store the protocol file of a project whole.
+copy_file <- function(from, to) {
+  if (!file.copy(from, to, overwrite = TRUE)) {
+    stop("Could not copy ", from, call. = FALSE)
+  }
+}
+
+# The questionnaire of a project, read from the protocol file in its folder.
+# A project made before a questionnaire could be chosen has no such file and
+# is a project of the 2025 activity.
+read_project_questionnaire <- function(creator_key) {
+  path <- file.path("projects", creator_key, "protocol.csv")
+  if (file.exists(path)) read_protocol(path) else protocol
 }
 
 # Row numbers for `n` new records. They continue from the highest number in
@@ -481,7 +526,8 @@ delete_record <- function(creator_key, row_id) {
 }
 
 # Function to save project, with a record of which submitter keys were used
-save_project <- function(project_name, creator_key, submitter_keys, data, project_info = NULL) {
+save_project <- function(project_name, creator_key, submitter_keys, data, project_info = NULL,
+                         questionnaire_path = NULL) {
   if (!dir.exists("projects")) {
     dir.create("projects")
   }
@@ -501,6 +547,12 @@ save_project <- function(project_name, creator_key, submitter_keys, data, projec
   )
   
   tryCatch({
+    # The protocol file comes first, so a project that can be opened always
+    # has its questionnaire.
+    if (!is.null(questionnaire_path)) {
+      write_whole(questionnaire_path, file.path(project_path, "protocol.csv"), copy_file)
+    }
+
     write_whole(metadata, file.path(project_path, "metadata.rds"))
     
     if (!is.null(project_info)) {
@@ -556,7 +608,8 @@ load_project <- function(key) {
         data = data,
         access_type = "creator",
         project_info = project_info,
-        submitter_usage = submitter_usage
+        submitter_usage = submitter_usage,
+        questionnaire = read_project_questionnaire(key)
       ))
     }, error = function(e) {
       print(paste("Error loading project:", e$message))
@@ -596,7 +649,8 @@ load_project <- function(key) {
             access_type = "submitter",
             submitter_key = key,
             has_submitted = has_submitted,
-            project_info = project_info
+            project_info = project_info,
+            questionnaire = read_project_questionnaire(proj_key)
           ))
         }
       }
@@ -903,6 +957,97 @@ ui <- fluidPage(
 )
 
 # Define Server
+# The text under a number that has a usual range, or NULL when it has none.
+usual_range_text <- function(row) {
+  low <- row$flag_below
+  high <- row$flag_above
+  if (!is.na(low) && !is.na(high)) {
+    paste0("Usual range: ", format(low), " to ", format(high), ".")
+  } else if (!is.na(low)) {
+    paste0("Usual range: ", format(low), " or more.")
+  } else if (!is.na(high)) {
+    paste0("Usual range: up to ", format(high), ".")
+  }
+}
+
+# Where a slider starts: the middle of its range, as a whole number for an
+# integer. A slider always gives a value, so its element is never missing.
+slider_start <- function(row) {
+  middle <- (row$refuse_below + row$refuse_above) / 2
+  if (row$field_type == "integer") floor(middle) else middle
+}
+
+# The choices of an element, as the inputs of Shiny take them: the labels
+# shown, each naming its code.
+choice_inputs <- function(row) {
+  choices <- parse_choices(row$choices)
+  stats::setNames(choices$code, choices$label)
+}
+
+# The input of one element of a questionnaire. It is named after the element,
+# with "_input" at its end, as the inputs of the 2025 form are.
+element_input <- function(row) {
+  id <- paste0(row$element, "_input")
+  label <- if (row$unit != "") paste0(row$label, " (", row$unit, ")") else row$label
+  integer_step <- if (row$field_type == "integer") 1 else NA
+  switch(row$display,
+         number = tagList(
+           numericInput(id, label, value = NA, min = row$refuse_below,
+                        max = row$refuse_above, step = integer_step),
+           if (!is.null(usual_range_text(row))) helpText(usual_range_text(row))
+         ),
+         slider = sliderInput(id, label, min = row$refuse_below, max = row$refuse_above,
+                              value = slider_start(row),
+                              step = if (row$field_type == "integer") 1 else NULL,
+                              ticks = TRUE),
+         text = textInput(id, label),
+         textarea = textAreaInput(id, label, rows = 3),
+         radio = radioButtons(id, label, choices = choice_inputs(row), selected = character(0)),
+         dropdown = selectInput(id, label, choices = c("Choose one" = "", choice_inputs(row))))
+}
+
+# The form of a questionnaire other than the 2025 activity: one box for each
+# section, in the order the file gives them, with the inputs of its elements.
+questionnaire_form <- function(questionnaire) {
+  sections <- unique(questionnaire$section)
+  tagList(lapply(sections, function(section) {
+    rows <- questionnaire[questionnaire$section == section, , drop = FALSE]
+    div(class = "phase-box",
+        if (section != "") h5(strong(section)),
+        lapply(seq_len(nrow(rows)), function(i) element_input(rows[i, ])))
+  }))
+}
+
+# Empties the form of a questionnaire for the next participant.
+clear_questionnaire_form <- function(session, questionnaire) {
+  for (i in seq_len(nrow(questionnaire))) {
+    row <- questionnaire[i, ]
+    id <- paste0(row$element, "_input")
+    switch(row$display,
+           number = updateNumericInput(session, id, value = NA),
+           slider = updateSliderInput(session, id, value = slider_start(row)),
+           text = updateTextInput(session, id, value = ""),
+           textarea = updateTextAreaInput(session, id, value = ""),
+           radio = updateRadioButtons(session, id, selected = character(0)),
+           dropdown = updateSelectInput(session, id, selected = ""))
+  }
+}
+
+# The value of one input of the form, as it is stored: a number for an
+# integer or a number, text without the spaces around it otherwise, and NA
+# for an input left empty.
+form_value <- function(value, field_type) {
+  numeric <- is_numeric_type(field_type)
+  if (is.null(value) || length(value) == 0 || is.na(value[1])) {
+    return(if (numeric) NA_real_ else NA_character_)
+  }
+  if (numeric) {
+    return(as.numeric(value))
+  }
+  value <- trimws(as.character(value))
+  if (value == "") NA_character_ else value
+}
+
 server <- function(input, output, session) {
   
   # Reactive values
@@ -914,7 +1059,8 @@ server <- function(input, output, session) {
     tempKeys = NULL,
     accessType = NULL,  # "creator" or "submitter"
     submitterKey = NULL,  # Store current submitter key
-    continueAddingData = FALSE  # Flag for continuous data addition
+    continueAddingData = FALSE,  # Flag for continuous data addition
+    questionnaire = protocol  # The questionnaire of the open project
   )
   
   # Main UI renderer: single page workflow
@@ -1053,6 +1199,27 @@ server <- function(input, output, session) {
                 uiOutput("limitedDataPreview")
             )
           )
+        } else if (!is_bio3(values$questionnaire)) {
+          # Creator view of any other questionnaire: entry, the records and
+          # the export
+          tagList(
+            div(class = "section-container",
+                h2(class = "section-header", icon("upload"), " Data Upload"),
+                uiOutput("uploadInterface")
+            ),
+            div(class = "section-container",
+                h2(class = "section-header", icon("eye"), " Data Preview"),
+                uiOutput("dataPreview")
+            ),
+            div(class = "section-container",
+                h2(class = "section-header", icon("download"), " Export"),
+                p("Download every record, with one column for each element of the questionnaire."),
+                downloadButton("downloadAllData", "Download Complete Data (CSV)",
+                               class = "btn btn-success btn-lg"),
+                downloadButton("downloadProjectProtocol", "Download the Protocol File",
+                               class = "btn btn-default btn-lg")
+            )
+          )
         } else {
           # Creator view: full functionality
           tagList(
@@ -1149,6 +1316,29 @@ server <- function(input, output, session) {
                              rows = 3)
         )
       ),
+
+      fluidRow(
+        column(12,
+               radioButtons("questionnaireChoice", "Questionnaire:*",
+                            choices = c(stats::setNames(names(builtin_questionnaires),
+                                                        vapply(builtin_questionnaires, `[[`, "", "label")),
+                                        "Upload a protocol file" = "upload"),
+                            selected = "bio3"),
+               conditionalPanel(
+                 condition = "input.questionnaireChoice == 'upload'",
+                 fileInput("questionnaireFile", "Protocol file (CSV):", accept = ".csv")
+               ),
+               p(style = "color: #666; font-size: 12px;",
+                 "A protocol file has one row for each question. To start one, download ",
+                 downloadLink("downloadProtocolBio3", "the BIOL 3 file"), ", ",
+                 downloadLink("downloadProtocolExample", "the example"), " or ",
+                 downloadLink("downloadProtocolBlank", "a blank file"),
+                 ". ",
+                 tags$a(href = "https://github.com/MingliangGe1998/physio-response-lab-shiny/blob/main/protocols/README.md",
+                        target = "_blank", "The format of the file"),
+                 " describes each column.")
+        )
+      ),
       
       p("* Required fields", style = "color: #666; font-size: 12px;"),
       
@@ -1167,6 +1357,26 @@ server <- function(input, output, session) {
        is.null(input$className) || input$className == "" ||
        is.null(input$expectedParticipants) || input$expectedParticipants == "") {
       showNotification("Please fill in all required fields", type = "error")
+      return()
+    }
+    
+    # The questionnaire: one that comes with the app, or the uploaded file,
+    # which is checked before the project is made.
+    choice <- if (is.null(input$questionnaireChoice)) "bio3" else input$questionnaireChoice
+    questionnaire_path <- if (choice == "upload") {
+      input$questionnaireFile$datapath
+    } else {
+      builtin_questionnaires[[choice]]$path
+    }
+    if (is.null(questionnaire_path)) {
+      showNotification("Please choose a protocol file for the questionnaire", type = "error")
+      return()
+    }
+    questionnaire <- tryCatch(read_protocol(questionnaire_path), error = function(e) {
+      showNotification(conditionMessage(e), type = "error", duration = NULL)
+      NULL
+    })
+    if (is.null(questionnaire)) {
       return()
     }
     
@@ -1214,6 +1424,7 @@ server <- function(input, output, session) {
     values$projectData <- data.frame()
     values$accessType <- "creator"
     values$continueAddingData <- TRUE  # Enter edit mode immediately
+    values$questionnaire <- questionnaire
     
     # Store keys for download
     values$tempKeys <- list(
@@ -1222,7 +1433,8 @@ server <- function(input, output, session) {
       project_name = input$className
     )
     
-    save_project(input$className, creator_key, submitter_keys, data.frame(), project_info)
+    save_project(input$className, creator_key, submitter_keys, data.frame(), project_info,
+                 questionnaire_path)
     
     removeModal()
     
@@ -1259,6 +1471,29 @@ server <- function(input, output, session) {
       easyClose = FALSE
     ))
   })
+  
+  # The protocol files offered as a start for a new questionnaire
+  output$downloadProtocolBio3 <- downloadHandler(
+    filename = function() "bio3-2025.csv",
+    content = function(file) copy_file(builtin_questionnaires$bio3$path, file)
+  )
+  output$downloadProtocolExample <- downloadHandler(
+    filename = function() "sleep-habits-2026.csv",
+    content = function(file) copy_file(builtin_questionnaires$sleep$path, file)
+  )
+  output$downloadProtocolBlank <- downloadHandler(
+    filename = function() "protocol.csv",
+    content = function(file) writeLines(paste(protocol_file_columns, collapse = ","), file)
+  )
+  
+  # The protocol file of the open project
+  output$downloadProjectProtocol <- downloadHandler(
+    filename = function() paste0(values$currentProject$name, "_protocol.csv"),
+    content = function(file) {
+      stored <- file.path("projects", values$currentProject$creator_key, "protocol.csv")
+      copy_file(if (file.exists(stored)) stored else builtin_questionnaires$bio3$path, file)
+    }
+  )
   
   # Download keys handler
   output$downloadKeys <- downloadHandler(
@@ -1319,6 +1554,7 @@ server <- function(input, output, session) {
       )
       values$projectData <- if(is.null(project_data$data)) data.frame() else project_data$data
       values$accessType <- project_data$access_type
+      values$questionnaire <- project_data$questionnaire
       
       if (project_data$access_type == "submitter") {
         values$submitterKey <- project_data$submitter_key
@@ -1407,6 +1643,7 @@ server <- function(input, output, session) {
     values$accessType <- NULL
     values$submitterKey <- NULL
     values$continueAddingData <- FALSE
+    values$questionnaire <- protocol
   })
   
   # Upload interface
@@ -1502,6 +1739,7 @@ server <- function(input, output, session) {
               "Your ID has been auto-filled with your submitter key")
           },
           
+          if (!is_bio3(values$questionnaire)) questionnaire_form(values$questionnaire) else
           fluidRow(
             lapply(1:length(experiment_sections), function(i) {
               section <- experiment_sections[i]
@@ -1630,7 +1868,14 @@ server <- function(input, output, session) {
       stringsAsFactors = FALSE
     )
     
-    for(i in 1:length(section_prefixes)) {
+    questionnaire <- values$questionnaire
+    if (!is_bio3(questionnaire)) {
+      for (i in seq_len(nrow(questionnaire))) {
+        element <- questionnaire$element[i]
+        new_row[[element]] <- form_value(input[[paste0(element, "_input")]],
+                                         questionnaire$field_type[i])
+      }
+    } else for(i in 1:length(section_prefixes)) {
       prefix <- section_prefixes[i]
       
       hr_value <- input[[paste0(prefix, "_hr30_input")]]
@@ -1647,7 +1892,7 @@ server <- function(input, output, session) {
       }
     }
     
-    refused <- refused_message(new_row, upload = FALSE)
+    refused <- refused_message(new_row, upload = FALSE, questionnaire = questionnaire)
     if (!is.null(refused)) {
       showNotification(refused, type = "error")
       return()
@@ -1675,7 +1920,9 @@ server <- function(input, output, session) {
       
       # Clear inputs for next entry
       updateTextInput(session, "participantID", value = "")
-      for(prefix in section_prefixes) {
+      if (!is_bio3(questionnaire)) {
+        clear_questionnaire_form(session, questionnaire)
+      } else for(prefix in section_prefixes) {
         updateNumericInput(session, paste0(prefix, "_hr30_input"), value = NA)
         if(prefix == "cognitive") {
           updateNumericInput(session, "cognitive_gamescore_input", value = NA)
@@ -1721,8 +1968,9 @@ server <- function(input, output, session) {
       ext <- tools::file_ext(input$uploadFile$datapath)
       
       if(ext == "csv") {
+        # Read as text, so that a code such as 01 stays as it was written
         df <- read.csv(input$uploadFile$datapath, stringsAsFactors = FALSE, 
-                       na.strings = c("", "NA", "N/A", " "))
+                       na.strings = c("", "NA", "N/A", " "), colClasses = "character")
       } else if(ext %in% c("xlsx", "xls")) {
         df <- read_excel(input$uploadFile$datapath, na = c("", "NA", "N/A", " "))
       } else {
@@ -1752,13 +2000,13 @@ server <- function(input, output, session) {
         return()
       }
       
-      # Keep the ID and the protocol columns, as numbers
-      df <- keep_protocol_columns(df)
+      # Keep the ID and the columns of the questionnaire
+      df <- keep_protocol_columns(df, values$questionnaire)
       
       # Remove invalid rows
       df <- df[!is.na(df$id) & df$id != "" & !grepl("\\{|\\}|Import|QID", df$id), ]
       
-      refused <- refused_message(df, upload = TRUE)
+      refused <- refused_message(df, upload = TRUE, questionnaire = values$questionnaire)
       if (!is.null(refused)) {
         showNotification(refused, type = "error")
         return()
@@ -1811,6 +2059,15 @@ server <- function(input, output, session) {
         id = c("example1", "example2", "example3")
       )
       
+      # Any other questionnaire: its columns, to be filled in
+      if (!is_bio3(values$questionnaire)) {
+        for (element in values$questionnaire$element) {
+          template[[element]] <- NA
+        }
+        write.csv(template, file, row.names = FALSE, na = "")
+        return(invisible())
+      }
+      
       for(prefix in section_prefixes) {
         template[[paste0(prefix, "_hr30")]] <- c(35, 38, 33)
         
@@ -1845,6 +2102,15 @@ server <- function(input, output, session) {
       return(p("No data to preview yet. Please upload data first."))
     }
     
+    if (!is_bio3(values$questionnaire)) {
+      return(tagList(
+        h4("Data Completion Overview"),
+        uiOutput("completionOverview"),
+        h4("Records"),
+        DT::dataTableOutput("recordsPreview") %>% withSpinner()
+      ))
+    }
+    
     tagList(
       h4("Data Completion Overview"),
       uiOutput("completionOverview"),
@@ -1866,6 +2132,21 @@ server <- function(input, output, session) {
     
     data <- values$projectData
     total_participants <- nrow(data)
+    
+    if (!is_bio3(values$questionnaire)) {
+      complete <- sum(complete.cases(data[intersect(values$questionnaire$element, names(data))]))
+      return(div(class = "completion-grid",
+                 div(class = "completion-card",
+                     div(class = "completion-percentage",
+                         paste0(round(complete / total_participants * 100, 1), "%")),
+                     div(class = "completion-label", "Records with Every Answer")
+                 ),
+                 div(class = "completion-card",
+                     div(class = "completion-percentage", total_participants),
+                     div(class = "completion-label", "Total Participants")
+                 )
+      ))
+    }
     
     # Calculate completion for heart rate
     hr_complete <- sum(complete.cases(data[paste0(section_prefixes, "_hr30")]))
@@ -1895,6 +2176,15 @@ server <- function(input, output, session) {
             div(class = "completion-label", "Total Participants")
         )
     )
+  })
+  
+  # The records of any other questionnaire, one column for each element.
+  # Every cell is escaped, so a text answer is shown as it was typed.
+  output$recordsPreview <- DT::renderDataTable({
+    if(nrow(values$projectData) == 0) return(NULL)
+    records <- values$projectData %>%
+      select(id, any_of(values$questionnaire$element))
+    datatable(records, options = list(scrollX = TRUE), escape = TRUE)
   })
   
   # Heart rate preview
