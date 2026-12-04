@@ -1048,6 +1048,70 @@ form_value <- function(value, field_type) {
   if (value == "") NA_character_ else value
 }
 
+# A summary of the numbers of a questionnaire: one row for each integer or
+# number, with how many answered it, the usual statistics of the answers, and
+# how many answers are outside the usual range.
+number_summary <- function(data, questionnaire) {
+  rows <- questionnaire[is_numeric_type(questionnaire$field_type), , drop = FALSE]
+  summary <- lapply(seq_len(nrow(rows)), function(i) {
+    element <- rows$element[i]
+    values <- if (element %in% names(data)) as.numeric(data[[element]]) else numeric()
+    answered <- values[!is.na(values)]
+    statistic <- function(f) if (length(answered) > 0) round(f(answered), 2) else NA_real_
+    data.frame(
+      Element = element,
+      Question = rows$label[i],
+      Answered = length(answered),
+      Mean = statistic(mean),
+      SD = if (length(answered) > 1) round(sd(answered), 2) else NA_real_,
+      Min = statistic(min),
+      Median = statistic(median),
+      Max = statistic(max),
+      `Outside the Usual Range` = sum(check_values(values, element, questionnaire) == "flag"),
+      check.names = FALSE,
+      stringsAsFactors = FALSE
+    )
+  })
+  do.call(rbind, summary)
+}
+
+# A summary of the choices of a questionnaire: one row for each answer of each
+# choice, in the order of the file, with how many gave it and their share of
+# those who answered the question. An answer nobody gave has a count of 0.
+choice_summary <- function(data, questionnaire) {
+  rows <- questionnaire[questionnaire$field_type == "choice", , drop = FALSE]
+  summary <- lapply(seq_len(nrow(rows)), function(i) {
+    element <- rows$element[i]
+    choices <- parse_choices(rows$choices[i])
+    given <- if (element %in% names(data)) trimws(as.character(data[[element]])) else character()
+    given <- given[!is.na(given) & given != ""]
+    count <- vapply(choices$code, function(code) sum(given == code), 0)
+    data.frame(
+      Element = element,
+      Question = rows$label[i],
+      Answer = choices$label,
+      Code = choices$code,
+      Count = as.integer(count),
+      Percent = if (length(given) > 0) round(count / length(given) * 100, 1) else NA_real_,
+      stringsAsFactors = FALSE
+    )
+  })
+  do.call(rbind, summary)
+}
+
+# A summary of the text questions: how many answered each one. The answers
+# themselves are in the table of records.
+text_summary <- function(data, questionnaire) {
+  rows <- questionnaire[questionnaire$field_type == "text", , drop = FALSE]
+  answered <- vapply(rows$element, function(element) {
+    if (!element %in% names(data)) return(0L)
+    text <- trimws(as.character(data[[element]]))
+    sum(!is.na(text) & text != "")
+  }, 0L)
+  data.frame(Element = rows$element, Question = rows$label, Answered = unname(answered),
+             stringsAsFactors = FALSE)
+}
+
 server <- function(input, output, session) {
   
   # Reactive values
@@ -1210,6 +1274,10 @@ server <- function(input, output, session) {
             div(class = "section-container",
                 h2(class = "section-header", icon("eye"), " Data Preview"),
                 uiOutput("dataPreview")
+            ),
+            div(class = "section-container",
+                h2(class = "section-header", icon("chart-bar"), " Summary"),
+                uiOutput("questionnaireSummary")
             ),
             div(class = "section-container",
                 h2(class = "section-header", icon("download"), " Export"),
@@ -2185,6 +2253,54 @@ server <- function(input, output, session) {
     records <- values$projectData %>%
       select(id, any_of(values$questionnaire$element))
     datatable(records, options = list(scrollX = TRUE), escape = TRUE)
+  })
+  
+  # The summary of any other questionnaire: a table for its numbers, one for
+  # its choices and one for its text questions, and a chart of one question.
+  output$questionnaireSummary <- renderUI({
+    req(values$accessType == "creator")
+    if (nrow(values$projectData) == 0) {
+      return(p("No data to summarize yet. Please upload data first."))
+    }
+    questionnaire <- values$questionnaire
+    chartable <- questionnaire[questionnaire$field_type != "text", , drop = FALSE]
+    has <- function(types) any(questionnaire$field_type %in% types)
+    tagList(
+      p(paste("Participants:", length(unique(values$projectData$id)))),
+      if (has(c("integer", "number"))) tagList(h4("Numbers"), tableOutput("numberSummary")),
+      if (has("choice")) tagList(h4("Choices"), tableOutput("choiceSummary")),
+      if (has("text")) tagList(h4("Text answers"), tableOutput("textSummary")),
+      if (nrow(chartable) > 0) tagList(
+        h4("Chart of one question"),
+        selectInput("summaryElement", "Question:",
+                    choices = stats::setNames(chartable$element, chartable$label)),
+        plotlyOutput("summaryPlot", height = "400px") %>% withSpinner()
+      )
+    )
+  })
+  
+  output$numberSummary <- renderTable(number_summary(values$projectData, values$questionnaire),
+                                      na = "")
+  output$choiceSummary <- renderTable(choice_summary(values$projectData, values$questionnaire),
+                                      na = "")
+  output$textSummary <- renderTable(text_summary(values$projectData, values$questionnaire))
+  
+  # A histogram of a number, or a bar for each answer of a choice
+  output$summaryPlot <- renderPlotly({
+    req(input$summaryElement)
+    questionnaire <- values$questionnaire
+    row <- questionnaire[questionnaire$element == input$summaryElement, , drop = FALSE]
+    req(nrow(row) == 1, input$summaryElement %in% names(values$projectData))
+    if (row$field_type == "choice") {
+      counts <- choice_summary(values$projectData, row)
+      plot_ly(x = factor(counts$Answer, levels = counts$Answer), y = counts$Count, type = "bar") %>%
+        layout(title = row$label, xaxis = list(title = ""), yaxis = list(title = "Participants"))
+    } else {
+      values_given <- as.numeric(values$projectData[[row$element]])
+      x_title <- if (row$unit != "") row$unit else "Answer"
+      plot_ly(x = values_given[!is.na(values_given)], type = "histogram") %>%
+        layout(title = row$label, xaxis = list(title = x_title), yaxis = list(title = "Participants"))
+    }
   })
   
   # Heart rate preview

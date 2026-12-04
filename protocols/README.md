@@ -30,8 +30,14 @@ A project whose file holds the same as `bio3-2025.csv` has the screens made
 for that activity: the form with the heart rate, the analysis and the reports.
 Any other questionnaire, a changed copy of that file among them, gets screens
 built from its file: a form with one box for each section, an upload with a
-template of its columns, a table of the records, and the export of the data
-and of the protocol file.
+template of its columns, a table of the records, a summary of the answers, and
+the export of the data and of the protocol file.
+
+The summary has a table for the numbers (how many answered, the mean, standard
+deviation, minimum, median and maximum, and how many answers are outside the
+usual range), a table for the choices (how many gave each answer, and their
+share of those who answered), a table for the text questions (how many
+answered), and a chart of one question that the creator picks.
 
 ## Columns
 
