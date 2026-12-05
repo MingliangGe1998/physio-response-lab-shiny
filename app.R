@@ -1572,11 +1572,12 @@ server <- function(input, output, session) {
                  condition = "input.questionnaireChoice == 'upload'",
                  fileInput("questionnaireFile", "Protocol file (CSV):", accept = ".csv")
                ),
+               # With .noWS = "after", no space comes between a link and the punctuation after it.
                p(style = "color: #666; font-size: 12px;",
                  "A protocol file has one row for each question. To start one, download ",
-                 downloadLink("downloadProtocolBio3", "the BIOL 3 file"), ", ",
+                 downloadLink("downloadProtocolBio3", "the BIOL 3 file", .noWS = "after"), ", ",
                  downloadLink("downloadProtocolExample", "the example"), " or ",
-                 downloadLink("downloadProtocolBlank", "a blank file"),
+                 downloadLink("downloadProtocolBlank", "a blank file", .noWS = "after"),
                  ". ",
                  tags$a(href = "https://github.com/MingliangGe1998/physio-response-lab-shiny/blob/main/protocols/README.md",
                         target = "_blank", "The format of the file"),
