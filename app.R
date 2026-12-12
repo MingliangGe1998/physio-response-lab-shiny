@@ -432,11 +432,92 @@ read_project_questionnaire <- function(creator_key) {
 }
 
 # Row numbers for `n` new records. They continue from the highest number in
-# use, so two records never share a number. The number of a deleted highest
-# record is given out again.
-next_row_ids <- function(data, n = 1) {
-  highest <- if (nrow(data) > 0) max(data$row_id) else 0
+# use, or from `after` when that is higher, so two records never share a
+# number. The app passes the highest number in the project's log as `after`,
+# so the number of a record deleted for good is not given out again.
+next_row_ids <- function(data, n = 1, after = 0) {
+  highest <- max(c(if (nrow(data) > 0) data$row_id, after))
   highest + seq_len(n)
+}
+
+# Each record of a project is included or excluded, in its column `Status`.
+# An excluded record stays in the project and is left out of the summaries,
+# the analysis, the reports and the downloads. A record stored before version
+# 2.1 has no such column and is included. The name starts with a capital
+# letter, so no question of a questionnaire can have it.
+with_status <- function(data) {
+  if (ncol(data) > 0 && !"Status" %in% names(data)) {
+    data$Status <- rep("included", nrow(data))
+  }
+  data
+}
+
+# The records of a table that are not excluded.
+included_records <- function(data) {
+  data <- with_status(data)
+  if (ncol(data) == 0) {
+    return(data)
+  }
+  data[data$Status != "excluded", , drop = FALSE]
+}
+
+# How many participants a table holds, with the excluded ones counted apart.
+participants_text <- function(label, data) {
+  data <- with_status(data)
+  if (nrow(data) == 0) {
+    return(paste0(label, ": 0"))
+  }
+  excluded <- data$Status == "excluded"
+  text <- paste0(label, ": ", length(unique(data$id[!excluded])))
+  if (any(excluded)) {
+    text <- paste0(text, ", and ", length(unique(data$id[excluded])), " excluded")
+  }
+  text
+}
+
+# The log of a project, `log.csv` in its folder: one row for each change to
+# its records since version 2.1, with the time, the action, the record's row
+# number, the question, and the old and the new answer. It never holds a
+# participant ID. It holds no answer to a question marked as an identifier,
+# and none of a record deleted for good.
+log_columns <- c("time", "action", "row_id", "question", "old", "new")
+
+read_project_log <- function(creator_key) {
+  path <- file.path("projects", creator_key, "log.csv")
+  if (!file.exists(path)) {
+    empty <- stats::setNames(rep(list(character()), length(log_columns)), log_columns)
+    return(as.data.frame(empty, stringsAsFactors = FALSE))
+  }
+  read.csv(path, colClasses = "character", na.strings = "", stringsAsFactors = FALSE)
+}
+
+# Rows of the log, one for each row number given.
+log_rows <- function(action, row_id = NA, question = NA, old = NA, new = NA) {
+  data.frame(time = format(Sys.time(), "%Y-%m-%d %H:%M:%S"), action = action,
+             row_id = as.character(row_id), question = as.character(question),
+             old = as.character(old), new = as.character(new), stringsAsFactors = FALSE)
+}
+
+# Writes the log of a project whole: the answers in the earlier rows of the
+# records numbered in `forget` are emptied, and `rows` are added at the end.
+write_project_log <- function(creator_key, rows = NULL, forget = NULL) {
+  log <- read_project_log(creator_key)
+  if (length(forget) > 0) {
+    gone <- log$row_id %in% as.character(forget)
+    log$old[gone] <- NA
+    log$new[gone] <- NA
+  }
+  if (!is.null(rows)) {
+    log <- rbind(log, rows[, log_columns])
+  }
+  write_whole(log, file.path("projects", creator_key, "log.csv"), write.csv,
+              row.names = FALSE, na = "")
+}
+
+# The highest row number that the log of a project names, or 0.
+highest_logged_row <- function(creator_key) {
+  numbers <- suppressWarnings(as.numeric(read_project_log(creator_key)$row_id))
+  if (any(!is.na(numbers))) max(numbers, na.rm = TRUE) else 0
 }
 
 # Writes `object` to `file` by writing it under a name that ends in `.new` and
@@ -474,7 +555,7 @@ write_project_data <- function(creator_key, data, submitter_keys) {
 # Reads the data table of a project from disk.
 read_project_data <- function(creator_key) {
   data <- readRDS(file.path("projects", creator_key, "data.rds"))
-  if (is.null(data)) data.frame() else data
+  if (is.null(data)) data.frame() else with_status(data)
 }
 
 # Changes the data table of a project on disk.
@@ -484,7 +565,11 @@ read_project_data <- function(creator_key) {
 # sessions saved in the meantime. So every change goes through this function:
 # it takes a file lock, reads the table as it is on disk now, applies `change`
 # to it and writes the result. `change` gets the current table and returns the
-# new one, or NULL to leave the file as it is.
+# new one, or NULL to leave the file as it is. It can also return a list with
+# the new table as `data`, rows for the log as `log`, and as `forget` the row
+# numbers of records whose answers leave the log. The log is written after
+# the table, under the same lock, so a change whose table is not written
+# leaves no row in it.
 #
 # Returns the table as it is on disk after the call.
 update_project_data <- function(creator_key, change) {
@@ -500,9 +585,19 @@ update_project_data <- function(creator_key, change) {
   if (is.null(updated)) {
     return(current)
   }
+  log <- NULL
+  forget <- NULL
+  if (!is.data.frame(updated)) {
+    log <- updated$log
+    forget <- updated$forget
+    updated <- updated$data
+  }
   
   submitter_keys <- readRDS(file.path(project_path, "metadata.rds"))$submitter_keys
   write_project_data(creator_key, updated, submitter_keys)
+  if (!is.null(log) || length(forget) > 0) {
+    write_project_log(creator_key, log, forget)
+  }
   updated
 }
 
@@ -510,8 +605,9 @@ update_project_data <- function(creator_key, change) {
 # nothing is added and the IDs in question are returned in `duplicates`.
 # When `questionnaire` is given and the project has moved to another version
 # of its questionnaire since, nothing is added and `stale` is TRUE, because
-# the records follow the version they were entered with.
-add_records <- function(creator_key, records, questionnaire = NULL) {
+# the records follow the version they were entered with. The new records are
+# included, and the log gains a row for each, with `action` as its action.
+add_records <- function(creator_key, records, questionnaire = NULL, action = "add") {
   duplicates <- character()
   stale <- FALSE
   data <- update_project_data(creator_key, function(current) {
@@ -524,8 +620,10 @@ add_records <- function(creator_key, records, questionnaire = NULL) {
     if (length(duplicates) > 0) {
       return(NULL)
     }
-    records$row_id <- next_row_ids(current, nrow(records))
-    rbind(current, records)
+    records$row_id <- next_row_ids(current, nrow(records), highest_logged_row(creator_key))
+    records$Status <- rep("included", nrow(records))
+    list(data = rbind(current, records),
+         log = if (nrow(records) > 0) log_rows(action, records$row_id))
   })
   list(added = !stale && length(duplicates) == 0, duplicates = duplicates, data = data,
        stale = stale)
@@ -548,12 +646,13 @@ read_version_history <- function(creator_key) {
 # The records of a project in the shape of another version of its
 # questionnaire: the answers to the questions that stay are carried over and
 # converted to their new type, a new question is empty in every record, and a
-# removed question is left out. The ID, the time and the submitter key stay.
+# removed question is left out. The ID, the time, the submitter key and the
+# status stay.
 migrate_data <- function(data, new) {
   if (ncol(data) == 0) {
     return(data)
   }
-  base <- intersect(c("row_id", "id", "timestamp", "submitter_key"), names(data))
+  base <- intersect(c("row_id", "id", "timestamp", "submitter_key", "Status"), names(data))
   migrated <- data[, base, drop = FALSE]
   for (i in seq_len(nrow(new))) {
     element <- new$element[i]
@@ -640,17 +739,126 @@ upgrade_questionnaire <- function(creator_key, new_path) {
     write_whole(history, file.path(project_path, "history.rds"))
     write_whole(new_path, stored, copy_file)
     result$upgraded <<- TRUE
-    plan$data
+    list(data = plan$data, log = log_rows("upgrade", old = version, new = version + 1))
   })
   result$data <- data
   result
 }
 
-# Deletes one record from a project.
-delete_record <- function(creator_key, row_id) {
+# Deletes one record from a project. `check`, when given, is called under the
+# lock with the table on disk, and the record is deleted only if it returns
+# TRUE. The log gains a row for the deletion, with no answer, and the answers
+# that its earlier rows held for the record are emptied.
+delete_record <- function(creator_key, row_id, check = NULL) {
   update_project_data(creator_key, function(current) {
-    current[current$row_id != row_id, , drop = FALSE]
+    if (!row_id %in% current$row_id || (!is.null(check) && !isTRUE(check(current)))) {
+      return(NULL)
+    }
+    list(data = current[current$row_id != row_id, , drop = FALSE],
+         log = log_rows("delete", row_id), forget = row_id)
   })
+}
+
+# Excludes a record, or restores one, by its row number. Returns whether the
+# record changed, and the table as it is on disk after the call.
+set_record_status <- function(creator_key, row_id, status) {
+  done <- FALSE
+  data <- update_project_data(creator_key, function(current) {
+    row <- which(current$row_id == row_id)
+    if (length(row) != 1 || current$Status[row] == status) {
+      return(NULL)
+    }
+    current$Status[row] <- status
+    done <<- TRUE
+    list(data = current, log = log_rows(if (status == "excluded") "exclude" else "restore", row_id))
+  })
+  list(done = done, data = data)
+}
+
+# Removes the rows with the ID `id` from each file of answers that an upgrade
+# removed, `versions/removed_v<n>.csv`. Those files hold the ID and no row
+# number.
+forget_removed_answers <- function(creator_key, id) {
+  files <- list.files(file.path("projects", creator_key, "versions"),
+                      pattern = "^removed_v[0-9]+[.]csv$", full.names = TRUE)
+  for (file in files) {
+    answers <- read.csv(file, colClasses = c(id = "character"), stringsAsFactors = FALSE)
+    if (any(answers$id == id)) {
+      write_whole(answers[answers$id != id, , drop = FALSE], file, write.csv, row.names = FALSE)
+    }
+  }
+}
+
+# Deletes an excluded record for good, once the creator has typed its ID.
+# Under the lock it checks again that the record is there, that it is
+# excluded and that the typed ID, without spaces around it, is its own. The
+# rows with that ID then leave the files of removed answers, and after them
+# the record leaves the data, so a write that fails leaves the record in
+# place, still excluded. Returns whether it was deleted, and else why not:
+# "gone", "included" or "id".
+delete_for_good <- function(creator_key, row_id, typed_id) {
+  # `check` runs only when the record is there
+  reason <- "gone"
+  data <- delete_record(creator_key, row_id, check = function(current) {
+    row <- which(current$row_id == row_id)
+    reason <<- if (current$Status[row] != "excluded") {
+      "included"
+    } else if (!identical(trimws(as.character(typed_id)), current$id[row])) {
+      "id"
+    }
+    if (!is.null(reason)) {
+      return(FALSE)
+    }
+    forget_removed_answers(creator_key, current$id[row])
+    TRUE
+  })
+  list(deleted = is.null(reason), reason = reason, data = data)
+}
+
+# Changes the answers of one included record. `answers` holds the new answer
+# to each question of `questionnaire`, the version the page was made from; a
+# question it does not hold keeps its answer.
+# Nothing is saved when the project has moved to another version since
+# (`stale`), or when the record is gone or excluded (`reason`). Each changed
+# answer adds a row to the log, with the old and the new answer unless the
+# question is marked as an identifier. Returns the questions changed.
+edit_record <- function(creator_key, row_id, answers, questionnaire) {
+  stale <- FALSE
+  reason <- NULL
+  changed <- character()
+  data <- update_project_data(creator_key, function(current) {
+    if (!identical(questionnaire, read_project_questionnaire(creator_key))) {
+      stale <<- TRUE
+      return(NULL)
+    }
+    row <- which(current$row_id == row_id)
+    reason <<- if (length(row) != 1) "gone" else if (current$Status[row] == "excluded") "excluded"
+    if (!is.null(reason)) {
+      return(NULL)
+    }
+    log <- NULL
+    for (i in seq_len(nrow(questionnaire))) {
+      element <- questionnaire$element[i]
+      if (!element %in% names(answers)) {
+        next
+      }
+      new <- answers[[element]][1]
+      old <- current[[element]][row]
+      if (identical(as.character(old), as.character(new))) {
+        next
+      }
+      current[[element]][row] <- new
+      changed <<- c(changed, element)
+      shown <- !questionnaire$identifier[i]
+      log <- rbind(log, log_rows("edit", row_id, element, if (shown) old else NA,
+                                 if (shown) new else NA))
+    }
+    if (is.null(log)) {
+      return(NULL)
+    }
+    list(data = current, log = log)
+  })
+  list(changed = changed, stale = stale, reason = reason, data = data)
 }
 
 # Function to save project, with a record of which submitter keys were used
@@ -671,7 +879,8 @@ save_project <- function(project_name, creator_key, submitter_keys, data, projec
     creator_key = creator_key,
     submitter_keys = submitter_keys,
     created_date = Sys.time(),
-    last_modified = Sys.time()
+    last_modified = Sys.time(),
+    log_since_creation = TRUE  # made with version 2.1 or later
   )
   
   tryCatch({
@@ -788,22 +997,33 @@ load_project <- function(key) {
   return(NULL)
 }
 
-# Table of saved records for the creator. Only the Actions column holds HTML;
-# the other columns are escaped, so a participant ID is shown as it was typed.
+# Table of saved records for the creator, each record with its buttons and
+# then its status: Edit and Exclude for an included record, Restore and Delete
+# for Good for an excluded one. Only the Actions column holds HTML; the other
+# columns are escaped, so a participant ID is shown as it was typed.
 uploaded_data_table <- function(data, can_delete) {
+  data <- with_status(data)
+  button <- function(input, row_id, label) {
+    sprintf('<button onclick="Shiny.setInputValue(\'%s\', %d, {priority: \'event\'})">%s</button>',
+            input, row_id, label)
+  }
   display_data <- data %>%
     select(row_id, id, timestamp) %>%
     mutate(
       Actions = if (can_delete) {
-        sprintf('<button onclick="Shiny.setInputValue(\'deleteRow\', %d, {priority: \'event\'})">Delete</button>',
-                row_id)
+        ifelse(data$Status == "excluded",
+               paste(button("restoreRow", row_id, "Restore"),
+                     button("deleteRow", row_id, "Delete for Good")),
+               paste(button("editRow", row_id, "Edit"),
+                     button("excludeRow", row_id, "Exclude")))
       } else {
         "N/A"
-      }
+      },
+      Status = data$Status
     )
 
   datatable(display_data,
-            escape = c("row_id", "id", "timestamp"),
+            escape = c("row_id", "id", "timestamp", "Status"),
             options = list(pageLength = 10))
 }
 
@@ -1113,36 +1333,45 @@ choice_inputs <- function(row) {
 }
 
 # The input of one element of a questionnaire. It is named after the element,
-# with "_input" at its end, as the inputs of the 2025 form are.
-element_input <- function(row) {
-  id <- paste0(row$element, "_input")
+# with "_input" at its end, as the inputs of the 2025 form are, and with
+# `prefix` before it. It starts with the answer `value`, or empty without one.
+element_input <- function(row, prefix = "", value = NULL) {
+  id <- paste0(prefix, row$element, "_input")
+  given <- !is.null(value) && length(value) == 1 && !is.na(value)
   label <- if (row$unit != "") paste0(row$label, " (", row$unit, ")") else row$label
   integer_step <- if (row$field_type == "integer") 1 else NA
   switch(row$display,
          number = tagList(
-           numericInput(id, label, value = NA, min = row$refuse_below,
-                        max = row$refuse_above, step = integer_step),
+           numericInput(id, label, value = if (given) as.numeric(value) else NA,
+                        min = row$refuse_below, max = row$refuse_above, step = integer_step),
            if (!is.null(usual_range_text(row))) helpText(usual_range_text(row))
          ),
          slider = sliderInput(id, label, min = row$refuse_below, max = row$refuse_above,
-                              value = slider_start(row),
+                              value = if (given) as.numeric(value) else slider_start(row),
                               step = if (row$field_type == "integer") 1 else NULL,
                               ticks = TRUE),
-         text = textInput(id, label),
-         textarea = textAreaInput(id, label, rows = 3),
-         radio = radioButtons(id, label, choices = choice_inputs(row), selected = character(0)),
-         dropdown = selectInput(id, label, choices = c("Choose one" = "", choice_inputs(row))))
+         text = textInput(id, label, value = if (given) as.character(value) else ""),
+         textarea = textAreaInput(id, label, value = if (given) as.character(value) else "",
+                                  rows = 3),
+         radio = radioButtons(id, label, choices = choice_inputs(row),
+                              selected = if (given) as.character(value) else character(0)),
+         dropdown = selectInput(id, label, choices = c("Choose one" = "", choice_inputs(row)),
+                                selected = if (given) as.character(value)))
 }
 
 # The form of a questionnaire other than the 2025 activity: one box for each
 # section, in the order the file gives them, with the inputs of its elements.
-questionnaire_form <- function(questionnaire) {
+# `prefix` starts the name of each input, and the inputs start with the
+# answers of `record`, a record of the project, when one is given.
+questionnaire_form <- function(questionnaire, prefix = "", record = NULL) {
   sections <- unique(questionnaire$section)
   tagList(lapply(sections, function(section) {
     rows <- questionnaire[questionnaire$section == section, , drop = FALSE]
     div(class = "phase-box",
         if (section != "") h5(strong(section)),
-        lapply(seq_len(nrow(rows)), function(i) element_input(rows[i, ])))
+        lapply(seq_len(nrow(rows)), function(i) {
+          element_input(rows[i, ], prefix, if (!is.null(record)) record[[rows$element[i]]][1])
+        }))
   }))
 }
 
@@ -1175,6 +1404,111 @@ form_value <- function(value, field_type) {
   value <- trimws(as.character(value))
   if (value == "") NA_character_ else value
 }
+
+# The form of the 2025 activity: one box for each section, with its pulse
+# count, the score in the cognitive section, and its ratings. `prefix` and
+# `record` work as in questionnaire_form(). The entry form, which has no
+# prefix, also shows the heart rate worked out from each count.
+bio3_form <- function(prefix = "", record = NULL) {
+  answer <- function(column, empty) {
+    value <- if (!is.null(record)) record[[column]][1]
+    if (is.null(value) || is.na(value)) empty else value
+  }
+  fluidRow(
+    lapply(1:length(experiment_sections), function(i) {
+      section <- experiment_sections[i]
+      section_prefix <- section_prefixes[i]
+
+      column(6,
+             div(class = "phase-box",
+                 h5(strong(paste0(i, ". ", section))),
+
+                 numericInput(paste0(prefix, section_prefix, "_hr30_input"),
+                              paste0(pulse_label, ":"),
+                              value = answer(paste0(section_prefix, "_hr30"), NA),
+                              min = protocol_limit(paste0(section_prefix, "_hr30"), "refuse_below"),
+                              max = protocol_limit(paste0(section_prefix, "_hr30"), "refuse_above")),
+                 helpText(paste0("Usual range: ",
+                                 protocol_limit(paste0(section_prefix, "_hr30"), "flag_below"),
+                                 " to ",
+                                 protocol_limit(paste0(section_prefix, "_hr30"), "flag_above"),
+                                 ".")),
+
+                 if (prefix == "") uiOutput(paste0(section_prefix, "_bpm_display")),
+
+                 if(section == "Cognitive Test") {
+                   tagList(
+                     hr(),
+                     numericInput(paste0(prefix, section_prefix, "_gamescore_input"),
+                                  paste0(score_label, ":"),
+                                  value = answer("cognitive_gamescore", NA),
+                                  min = protocol_limit("cognitive_gamescore", "refuse_below"),
+                                  max = protocol_limit("cognitive_gamescore", "refuse_above"))
+                   )
+                 },
+
+                 hr(),
+
+                 h6("Self-Report Measures (1-10 scale):"),
+
+                 lapply(names(affect_measures), function(measure) {
+                   sliderInput(paste0(prefix, section_prefix, "_", measure, "_input"),
+                               affect_measures[measure],
+                               min = 1, max = 10,
+                               value = answer(paste0(section_prefix, "_", measure), 5),
+                               step = 1, ticks = TRUE)
+                 })
+             )
+      )
+    })
+  )
+}
+
+# The form of a project's questionnaire, to enter a record or to edit one.
+record_form <- function(questionnaire, prefix = "", record = NULL) {
+  if (is_bio3(questionnaire)) {
+    bio3_form(prefix, record)
+  } else {
+    questionnaire_form(questionnaire, prefix, record)
+  }
+}
+
+# The answers given in a form, as one row of a table with a column for each
+# question. `prefix` starts the name of each input: "" in the entry form and
+# "edit_" in the dialog that edits a record.
+form_answers <- function(input, questionnaire, prefix = "") {
+  row <- list()
+  if (!is_bio3(questionnaire)) {
+    for (i in seq_len(nrow(questionnaire))) {
+      element <- questionnaire$element[i]
+      row[[element]] <- form_value(input[[paste0(prefix, element, "_input")]],
+                                   questionnaire$field_type[i])
+    }
+  } else for (section_prefix in section_prefixes) {
+    hr_value <- input[[paste0(prefix, section_prefix, "_hr30_input")]]
+    row[[paste0(section_prefix, "_hr30")]] <- ifelse(is.na(hr_value), NA, hr_value)
+
+    if (section_prefix == "cognitive") {
+      score_value <- input[[paste0(prefix, "cognitive_gamescore_input")]]
+      row$cognitive_gamescore <- ifelse(is.na(score_value), NA, score_value)
+    }
+
+    for (measure in names(affect_measures)) {
+      row[[paste0(section_prefix, "_", measure)]] <-
+        input[[paste0(prefix, section_prefix, "_", measure, "_input")]]
+    }
+  }
+  as.data.frame(row, stringsAsFactors = FALSE)
+}
+
+# The page given in place of an individual report when no included record
+# has the participant ID.
+not_included_report <- paste(
+  "<!DOCTYPE html>",
+  "<html><head><meta charset=\"utf-8\"><title>No report</title></head>",
+  "<body><p>No included record has this participant ID, so there is no report for it.</p></body></html>",
+  sep = "\n"
+)
 
 # A summary of the numbers of a questionnaire: one row for each integer or
 # number, with how many answered it, the usual statistics of the answers, and
@@ -1269,7 +1603,10 @@ server <- function(input, output, session) {
   values <- reactiveValues(
     currentState = "home",  # "home" or "workspace"
     currentProject = NULL,
-    projectData = data.frame(),
+    projectData = data.frame(),  # The included records of the open project
+    allRecords = data.frame(),  # Every record of it, the excluded ones too
+    pendingDelete = NULL,  # The record a deletion for good waits on
+    pendingEdit = NULL,  # The record being edited, with its questionnaire
     uploadMethod = NULL,
     tempKeys = NULL,
     accessType = NULL,  # "creator" or "submitter"
@@ -1279,6 +1616,16 @@ server <- function(input, output, session) {
     versionHistory = NULL,  # The versions of that questionnaire
     upgradePlan = NULL  # What an upgrade to a new version would do
   )
+
+  # Sets the records of the session from a table of every record: all of them
+  # in values$allRecords, for the records table and for the check of a
+  # submitter's key, and the included ones in values$projectData, for the
+  # summaries, the analysis, the reports and the downloads.
+  set_records <- function(data) {
+    data <- with_status(if (is.null(data)) data.frame() else data)
+    values$allRecords <- data
+    values$projectData <- included_records(data)
+  }
   
   # Main UI renderer: single page workflow
   output$mainUI <- renderUI({
@@ -1456,6 +1803,10 @@ server <- function(input, output, session) {
             div(class = "section-container",
                 h2(class = "section-header", icon("history"), " Questionnaire Versions"),
                 uiOutput("versionsSection")
+            ),
+            div(class = "section-container",
+                h2(class = "section-header", icon("list"), " Log of Changes"),
+                uiOutput("logSection")
             )
           )
         } else {
@@ -1489,6 +1840,12 @@ server <- function(input, output, session) {
             div(class = "section-container",
                 h2(class = "section-header", icon("history"), " Questionnaire Versions"),
                 uiOutput("versionsSection")
+            ),
+
+            # Log Section
+            div(class = "section-container",
+                h2(class = "section-header", icon("list"), " Log of Changes"),
+                uiOutput("logSection")
             )
           )
         }
@@ -1666,7 +2023,7 @@ server <- function(input, output, session) {
       created = Sys.time()
     )
     
-    values$projectData <- data.frame()
+    set_records(data.frame())
     values$accessType <- "creator"
     values$continueAddingData <- TRUE  # Enter edit mode immediately
     values$questionnaire <- questionnaire
@@ -1799,7 +2156,7 @@ server <- function(input, output, session) {
         submitter_keys = project_data$metadata$submitter_keys,
         created = project_data$metadata$created_date
       )
-      values$projectData <- if(is.null(project_data$data)) data.frame() else project_data$data
+      set_records(project_data$data)
       values$accessType <- project_data$access_type
       values$questionnaire <- project_data$questionnaire
       values$versionHistory <- read_version_history(project_data$metadata$creator_key)
@@ -1827,11 +2184,11 @@ server <- function(input, output, session) {
       removeModal()
       
       # For creators, ask if they want to continue adding data
-      if (project_data$access_type == "creator" && nrow(values$projectData) > 0) {
+      if (project_data$access_type == "creator" && nrow(values$allRecords) > 0) {
         showModal(modalDialog(
           title = "Project Loaded",
           p(paste("Project:", project_data$metadata$project_name)),
-          p(paste("Current participants:", length(unique(values$projectData$id)))),
+          p(participants_text("Current participants", values$allRecords)),
           h5("Would you like to:"),
           footer = tagList(
             actionButton("continueAddingExisting", "Continue Adding Data", class = "btn btn-primary"),
@@ -1943,7 +2300,11 @@ server <- function(input, output, session) {
   output$downloadRemovedAnswers <- downloadHandler(
     filename = function() paste0(values$currentProject$name, "_removed_v", input$versionChoice, ".csv"),
     content = function(file) {
-      copy_file(version_file(paste0("removed_v", input$versionChoice, ".csv")), file)
+      # The answers of the records that are included
+      answers <- read.csv(version_file(paste0("removed_v", input$versionChoice, ".csv")),
+                          colClasses = c(id = "character"), stringsAsFactors = FALSE)
+      write.csv(answers[answers$id %in% values$projectData$id, , drop = FALSE], file,
+                row.names = FALSE)
     }
   )
   
@@ -2020,7 +2381,7 @@ server <- function(input, output, session) {
       return()
     }
     values$questionnaire <- read_project_questionnaire(key)
-    values$projectData <- result$data
+    set_records(result$data)
     values$versionHistory <- read_version_history(key)
     values$upgradePlan <- NULL
     shinyjs::reset("upgradeFile")
@@ -2032,7 +2393,7 @@ server <- function(input, output, session) {
   # made, so there is nothing to save; this shows what others have submitted.
   observeEvent(input$refreshProject, {
     req(values$currentProject)
-    values$projectData <- read_project_data(values$currentProject$creator_key)
+    set_records(read_project_data(values$currentProject$creator_key))
     showNotification(paste("Data reloaded. Participants:", length(unique(values$projectData$id))),
                      type = "message")
   })
@@ -2041,7 +2402,9 @@ server <- function(input, output, session) {
   observeEvent(input$closeProject, {
     values$currentState <- "home"
     values$currentProject <- NULL
-    values$projectData <- data.frame()
+    set_records(data.frame())
+    values$pendingDelete <- NULL
+    values$pendingEdit <- NULL
     values$uploadMethod <- NULL
     values$accessType <- NULL
     values$submitterKey <- NULL
@@ -2060,7 +2423,8 @@ server <- function(input, output, session) {
     if (values$accessType == "submitter") {
       # %in% and not ==: records from the creator have no submitter key, and
       # a comparison with NA would select them
-      submitter_data <- values$projectData[values$projectData$submitter_key %in% values$submitterKey, ]
+      # Every record: a key whose record is excluded stays used
+      submitter_data <- values$allRecords[values$allRecords$submitter_key %in% values$submitterKey, ]
       if (nrow(submitter_data) > 0) {
         return(
           div(class = "upload-success",
@@ -2074,18 +2438,20 @@ server <- function(input, output, session) {
     }
     
     # Show existing data for creators
-    if (values$accessType == "creator" && nrow(values$projectData) > 0 && !values$continueAddingData) {
+    # Every record, so that the table and its Restore buttons stay when every
+    # record is excluded
+    if (values$accessType == "creator" && nrow(values$allRecords) > 0 && !values$continueAddingData) {
       return(
         tagList(
           div(class = "upload-success",
               h4("Data already exists in this project"),
-              p(sprintf("Current participants: %d", length(unique(values$projectData$id)))),
+              p(participants_text("Current participants", values$allRecords)),
               actionButton("startAddingData", "Continue Adding Data", 
                            class = "btn-dartmouth", icon = icon("plus"))
           ),
           hr(),
           h4("Uploaded Data Management"),
-          p(paste("Total participants:", length(unique(values$projectData$id)))),
+          p(participants_text("Total participants", values$allRecords)),
           DT::dataTableOutput("uploadedDataTable")
         )
       )
@@ -2144,55 +2510,8 @@ server <- function(input, output, session) {
               "Your ID has been auto-filled with your submitter key")
           },
           
-          if (!is_bio3(values$questionnaire)) questionnaire_form(values$questionnaire) else
-          fluidRow(
-            lapply(1:length(experiment_sections), function(i) {
-              section <- experiment_sections[i]
-              prefix <- section_prefixes[i]
-              
-              column(6,
-                     div(class = "phase-box",
-                         h5(strong(paste0(i, ". ", section))),
-                         
-                         numericInput(paste0(prefix, "_hr30_input"), 
-                                      paste0(pulse_label, ":"), 
-                                      value = NA,
-                                      min = protocol_limit(paste0(prefix, "_hr30"), "refuse_below"),
-                                      max = protocol_limit(paste0(prefix, "_hr30"), "refuse_above")),
-                         helpText(paste0("Usual range: ",
-                                         protocol_limit(paste0(prefix, "_hr30"), "flag_below"),
-                                         " to ",
-                                         protocol_limit(paste0(prefix, "_hr30"), "flag_above"),
-                                         ".")),
-                         
-                         uiOutput(paste0(prefix, "_bpm_display")),
-                         
-                         if(section == "Cognitive Test") {
-                           tagList(
-                             hr(),
-                             numericInput(paste0(prefix, "_gamescore_input"),
-                                          paste0(score_label, ":"),
-                                          value = NA,
-                                          min = protocol_limit("cognitive_gamescore", "refuse_below"),
-                                          max = protocol_limit("cognitive_gamescore", "refuse_above"))
-                           )
-                         },
-                         
-                         hr(),
-                         
-                         h6("Self-Report Measures (1-10 scale):"),
-                         
-                         lapply(names(affect_measures), function(measure) {
-                           sliderInput(paste0(prefix, "_", measure, "_input"),
-                                       affect_measures[measure],
-                                       min = 1, max = 10, value = 5,
-                                       step = 1, ticks = TRUE)
-                         })
-                     )
-              )
-            })
-          ),
-          
+          record_form(values$questionnaire),
+
           br(),
           actionButton("saveManualData", "Save Data", 
                        icon = icon("save"),
@@ -2265,38 +2584,18 @@ server <- function(input, output, session) {
       return()
     }
     
-    new_row <- data.frame(
-      row_id = NA_real_,  # given when the record is added to the project file
-      id = trimws(input$participantID),
-      timestamp = Sys.time(),
-      submitter_key = if(values$accessType == "submitter") values$submitterKey else NA,
-      stringsAsFactors = FALSE
-    )
-    
     questionnaire <- values$questionnaire
-    if (!is_bio3(questionnaire)) {
-      for (i in seq_len(nrow(questionnaire))) {
-        element <- questionnaire$element[i]
-        new_row[[element]] <- form_value(input[[paste0(element, "_input")]],
-                                         questionnaire$field_type[i])
-      }
-    } else for(i in 1:length(section_prefixes)) {
-      prefix <- section_prefixes[i]
-      
-      hr_value <- input[[paste0(prefix, "_hr30_input")]]
-      new_row[[paste0(prefix, "_hr30")]] <- ifelse(is.na(hr_value), NA, hr_value)
-      
-      if(prefix == "cognitive") {
-        score_value <- input$cognitive_gamescore_input
-        new_row$cognitive_gamescore <- ifelse(is.na(score_value), NA, score_value)
-      }
-      
-      for(measure in names(affect_measures)) {
-        value <- input[[paste0(prefix, "_", measure, "_input")]]
-        new_row[[paste0(prefix, "_", measure)]] <- value
-      }
-    }
-    
+    new_row <- cbind(
+      data.frame(
+        row_id = NA_real_,  # given when the record is added to the project file
+        id = trimws(input$participantID),
+        timestamp = Sys.time(),
+        submitter_key = if(values$accessType == "submitter") values$submitterKey else NA,
+        stringsAsFactors = FALSE
+      ),
+      form_answers(input, questionnaire)
+    )
+
     refused <- refused_message(new_row, upload = FALSE, questionnaire = questionnaire)
     if (!is.null(refused)) {
       showNotification(refused, type = "error")
@@ -2309,7 +2608,7 @@ server <- function(input, output, session) {
     if (is.null(result)) {
       return()
     }
-    values$projectData <- result$data
+    set_records(result$data)
     if (result$stale) {
       showNotification(stale_message, type = "error", duration = NULL)
       return()
@@ -2343,27 +2642,180 @@ server <- function(input, output, session) {
     }
   })
   
-  # Uploaded data table
-  output$uploadedDataTable <- DT::renderDataTable({
-    if(nrow(values$projectData) == 0) {
+  # Uploaded data table: every record, the excluded ones too
+  records_table <- reactive({
+    if(nrow(values$allRecords) == 0) {
       return(data.frame(Message = "No data uploaded yet"))
     }
-    
-    uploaded_data_table(values$projectData, values$accessType == "creator")
+
+    uploaded_data_table(values$allRecords, values$accessType == "creator")
   })
-  
-  # Handle row deletion
+  output$uploadedDataTable <- DT::renderDataTable(records_table())
+
+  # Exclude a record, or restore one
+  change_status <- function(row_id, status) {
+    req(values$accessType == "creator")
+    result <- try_save(set_record_status(values$currentProject$creator_key, row_id, status))
+    if (is.null(result)) {
+      return()
+    }
+    set_records(result$data)
+    if (result$done) {
+      showNotification(paste("Record", row_id, if (status == "excluded") "excluded" else "restored"),
+                       type = "message")
+    }
+  }
+  observeEvent(input$excludeRow, change_status(input$excludeRow, "excluded"))
+  observeEvent(input$restoreRow, change_status(input$restoreRow, "included"))
+
+  # Delete an excluded record for good, once its ID is typed in a dialog
   observeEvent(input$deleteRow, {
-    if (values$accessType == "creator") {
-      data <- try_save(delete_record(values$currentProject$creator_key, input$deleteRow))
-      if (is.null(data)) {
+    req(values$accessType == "creator")
+    record <- values$allRecords[values$allRecords$row_id %in% input$deleteRow, , drop = FALSE]
+    if (nrow(record) != 1) {
+      return()
+    }
+    if (record$Status != "excluded") {
+      showNotification("Only an excluded record can be deleted for good. Exclude it first.",
+                       type = "warning")
+      return()
+    }
+    values$pendingDelete <- record$row_id
+    showModal(modalDialog(
+      title = paste("Delete Record", record$row_id, "for Good"),
+      p("Record ", record$row_id, " has the participant ID ", tags$strong(record$id), "."),
+      p("Deleting it removes its answers from the project, from the files of earlier versions",
+        "and from the log, which keeps only that a record was deleted. It cannot be undone."),
+      p("After the deletion the ID can be entered again, and the submitter key of the record,",
+        "if it has one, reads as unused, so its participant could submit again."),
+      textInput("deleteConfirmId", "Type the participant ID of this record to confirm:"),
+      footer = tagList(
+        modalButton("Cancel"),
+        actionButton("confirmDelete", "Delete for Good", class = "btn btn-danger")
+      )
+    ))
+  })
+
+  observeEvent(input$confirmDelete, {
+    req(values$accessType == "creator", values$pendingDelete)
+    result <- try_save(delete_for_good(values$currentProject$creator_key, values$pendingDelete,
+                                       input$deleteConfirmId))
+    if (is.null(result)) {
+      return()
+    }
+    set_records(result$data)
+    if (!result$deleted) {
+      showNotification(switch(result$reason,
+                              id = "The ID typed is not the ID of this record. Nothing was deleted.",
+                              included = "The record is no longer excluded. Nothing was deleted.",
+                              gone = "The record is no longer in the project."),
+                       type = "error")
+      if (result$reason == "id") {
         return()
       }
-      values$projectData <- data
-      showNotification("Row deleted", type = "message")
+    } else {
+      showNotification("The record was deleted for good.", type = "message")
+    }
+    values$pendingDelete <- NULL
+    removeModal()
+  })
+
+  # Edit an included record in a dialog with the project's form, filled with
+  # its answers. The names of the dialog's inputs start with "edit_", so they
+  # are not those of the entry form.
+  observeEvent(input$editRow, {
+    req(values$accessType == "creator")
+    record <- values$allRecords[values$allRecords$row_id %in% input$editRow, , drop = FALSE]
+    if (nrow(record) != 1) {
+      return()
+    }
+    if (record$Status == "excluded") {
+      showNotification("Restore the record before you edit it.", type = "warning")
+      return()
+    }
+    values$pendingEdit <- list(row_id = record$row_id, questionnaire = values$questionnaire)
+    showModal(modalDialog(
+      title = paste("Edit Record", record$row_id),
+      p("Participant ID: ", tags$strong(record$id), ". The ID is not edited: to change it,",
+        "exclude the record and enter it again."),
+      record_form(values$questionnaire, prefix = "edit_", record = record),
+      size = "l",
+      footer = tagList(
+        modalButton("Cancel"),
+        actionButton("saveEdit", "Save Changes", class = "btn-dartmouth")
+      )
+    ))
+  })
+
+  observeEvent(input$saveEdit, {
+    req(values$accessType == "creator", values$pendingEdit)
+    edit <- values$pendingEdit
+    answers <- form_answers(input, edit$questionnaire, prefix = "edit_")
+    refused <- refused_message(answers, upload = FALSE, questionnaire = edit$questionnaire)
+    if (!is.null(refused)) {
+      showNotification(refused, type = "error")
+      return()
+    }
+    result <- try_save(edit_record(values$currentProject$creator_key, edit$row_id, answers,
+                                   edit$questionnaire))
+    if (is.null(result)) {
+      return()
+    }
+    set_records(result$data)
+    values$pendingEdit <- NULL
+    removeModal()
+    if (result$stale) {
+      showNotification(stale_message, type = "error", duration = NULL)
+    } else if (!is.null(result$reason)) {
+      showNotification(if (result$reason == "excluded") {
+        "The record was excluded after the dialog opened. Nothing was saved."
+      } else {
+        "The record is no longer in the project. Nothing was saved."
+      }, type = "error")
+    } else if (length(result$changed) == 0) {
+      showNotification("No answer was changed.", type = "message")
+    } else {
+      showNotification(paste("Saved. Questions changed:", paste(result$changed, collapse = ", ")),
+                       type = "message")
     }
   })
-  
+
+  # The log of the project's changes, for its creator, shown again after
+  # every change
+  output$logSection <- renderUI({
+    req(values$accessType == "creator", values$currentProject)
+    metadata <- readRDS(file.path("projects", values$currentProject$creator_key, "metadata.rds"))
+    tagList(
+      if (!isTRUE(metadata$log_since_creation)) {
+        p("This project was made before version 2.1 of the app, so its log begins with the",
+          "first change made since.")
+      },
+      p("Each change to the records adds a row: the time, the action, the record's number,",
+        "and for an edit the question, its old answer and its new one. The log holds no",
+        "participant ID, no answer to a question marked as an identifier, and no answer of a",
+        "record deleted for good."),
+      DT::dataTableOutput("logTable"),
+      downloadButton("downloadLog", "Download the Log (CSV)", class = "btn btn-default")
+    )
+  })
+
+  output$logTable <- DT::renderDataTable({
+    req(values$currentProject)
+    values$allRecords
+    log <- read_project_log(values$currentProject$creator_key)
+    names(log) <- c("Time", "Action", "Record", "Question", "Old Answer", "New Answer")
+    datatable(log[rev(seq_len(nrow(log))), , drop = FALSE], rownames = FALSE,
+              options = list(pageLength = 10))
+  })
+
+  output$downloadLog <- downloadHandler(
+    filename = function() paste0(values$currentProject$name, "_log_", Sys.Date(), ".csv"),
+    content = function(file) {
+      write.csv(read_project_log(values$currentProject$creator_key), file, row.names = FALSE,
+                na = "")
+    }
+  )
+
   # Handle file upload
   observeEvent(input$uploadFile, {
     req(input$uploadFile)
@@ -2427,8 +2879,9 @@ server <- function(input, output, session) {
       
       # Add the records to the project file. The duplicate check is made
       # there, against the records on disk.
-      result <- add_records(values$currentProject$creator_key, df, values$questionnaire)
-      values$projectData <- result$data
+      result <- add_records(values$currentProject$creator_key, df, values$questionnaire,
+                            action = "upload")
+      set_records(result$data)
       if (result$stale) {
         showNotification(stale_message, type = "error", duration = NULL)
         return()
@@ -2878,18 +3331,9 @@ server <- function(input, output, session) {
     )
   })
   
-  # Store report data
-  report_data <- reactiveVal(NULL)
-  
   # Generate report
   observeEvent(input$generateReport, {
     req(input$reportParticipant)
-    
-    participant_data <- values$projectData %>%
-      filter(id == input$reportParticipant) %>%
-      slice(1)
-    
-    report_data(participant_data)
     showNotification("Report generated successfully!", type = "message")
   })
   
@@ -2900,10 +3344,21 @@ server <- function(input, output, session) {
       paste0(safe_id, "_PhysiologyReport_", Sys.Date(), ".html")
     },
     content = function(file) {
-      participant_data <- report_data()
-      
+      # Built from the included records when it is downloaded, so a record
+      # excluded after Generate Report was pressed is not reported
+      data <- values$projectData
+      participant_data <- if (nrow(data) > 0) {
+        data %>% filter(id == input$reportParticipant) %>% slice(1)
+      } else {
+        data
+      }
+
       # Generate HTML report
-      html_content <- generate_html_report(participant_data, values$projectData, input$reportParticipant)
+      html_content <- if (nrow(participant_data) == 0) {
+        not_included_report
+      } else {
+        generate_html_report(participant_data, values$projectData, input$reportParticipant)
+      }
       # useBytes keeps the text as UTF-8, which is what the report declares
       writeLines(html_content, file, useBytes = TRUE)
     }
@@ -2917,7 +3372,7 @@ server <- function(input, output, session) {
     content = function(file) {
       # Export complete dataset
       complete_data <- values$projectData %>%
-        select(-any_of(c("row_id", "submitter_key")))
+        select(-any_of(c("row_id", "submitter_key", "Status")))
       
       write.csv(complete_data, file, row.names = FALSE)
     }

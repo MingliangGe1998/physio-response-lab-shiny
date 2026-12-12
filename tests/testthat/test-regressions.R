@@ -70,8 +70,11 @@ test_that("a deleted record does not come back when the project is opened again"
     create_project(session)
     key <<- values$currentProject$creator_key
     enter_participant(session, "p01")
-    session$setInputs(deleteRow = 1)
+    session$setInputs(excludeRow = 1)
+    session$setInputs(deleteRow = 1, deleteConfirmId = "p01")
+    click(session, "confirmDelete")
   })
+  expect_equal(rows_on_disk(key), 0)
   shiny::testServer(app$server, {
     open_project(session, key)
     expect_equal(nrow(values$projectData), 0)
@@ -103,11 +106,16 @@ test_that("deleting one row removes exactly one participant", {
   shiny::testServer(app$server, {
     create_project(session)
     for (id in c("a", "b", "c")) enter_participant(session, id)
-    session$setInputs(deleteRow = 1)
+    session$setInputs(excludeRow = 1)
+    session$setInputs(deleteRow = 1, deleteConfirmId = "a")
+    click(session, "confirmDelete")
     enter_participant(session, "d")
     expect_equal(anyDuplicated(values$projectData$row_id), 0)
 
-    session$setInputs(deleteRow = max(values$projectData$row_id))
+    last <- max(values$projectData$row_id)
+    session$setInputs(excludeRow = last)
+    session$setInputs(deleteRow = last, deleteConfirmId = "d")
+    click(session, "confirmDelete")
     expect_equal(nrow(values$projectData), 2)
   })
 })

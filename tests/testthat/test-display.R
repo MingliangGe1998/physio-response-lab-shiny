@@ -1,7 +1,7 @@
 # The cells of a table widget as they are sent to the browser.
 rendered_cells <- function(widget) widget$preRenderHook(widget)$x$data
 
-test_that("the creator's table shows a participant ID as typed and keeps the Delete button", {
+test_that("the creator's table shows a participant ID as typed and keeps the buttons of a record", {
   data <- data.frame(row_id = 1, id = "<em>p01", timestamp = Sys.time(), stringsAsFactors = FALSE)
 
   # columns sent: row name, row_id, id, timestamp, Actions
