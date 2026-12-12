@@ -476,11 +476,12 @@ participants_text <- function(label, data) {
 }
 
 # The log of a project, `log.csv` in its folder: one row for each change to
-# its records since version 2.1, with the time, the action, the record's row
-# number, the question, and the old and the new answer. It never holds a
-# participant ID. It holds no answer to a question marked as an identifier,
-# and none of a record deleted for good.
-log_columns <- c("time", "action", "row_id", "question", "old", "new")
+# its records or its submitter keys since version 2.1, with the time, the
+# action, the record's row number or the key's number, the question, and the
+# old and the new answer. It never holds a participant ID, a key or the label
+# of a key. It holds no answer to a question marked as an identifier, and
+# none of a record deleted for good.
+log_columns <- c("time", "action", "row_id", "key", "question", "old", "new")
 
 read_project_log <- function(creator_key) {
   path <- file.path("projects", creator_key, "log.csv")
@@ -488,14 +489,20 @@ read_project_log <- function(creator_key) {
     empty <- stats::setNames(rep(list(character()), length(log_columns)), log_columns)
     return(as.data.frame(empty, stringsAsFactors = FALSE))
   }
-  read.csv(path, colClasses = "character", na.strings = "", stringsAsFactors = FALSE)
+  log <- read.csv(path, colClasses = "character", na.strings = "", stringsAsFactors = FALSE)
+  # A log written before the keys were logged has no column for them
+  if (!"key" %in% names(log)) {
+    log$key <- rep(NA_character_, nrow(log))
+  }
+  log[, log_columns, drop = FALSE]
 }
 
-# Rows of the log, one for each row number given.
-log_rows <- function(action, row_id = NA, question = NA, old = NA, new = NA) {
+# Rows of the log, one for each row number or each number of a key given.
+log_rows <- function(action, row_id = NA, question = NA, old = NA, new = NA, key = NA) {
   data.frame(time = format(Sys.time(), "%Y-%m-%d %H:%M:%S"), action = action,
-             row_id = as.character(row_id), question = as.character(question),
-             old = as.character(old), new = as.character(new), stringsAsFactors = FALSE)
+             row_id = as.character(row_id), key = as.character(key),
+             question = as.character(question), old = as.character(old),
+             new = as.character(new), stringsAsFactors = FALSE)
 }
 
 # Writes the log of a project whole: the answers in the earlier rows of the
@@ -518,6 +525,195 @@ write_project_log <- function(creator_key, rows = NULL, forget = NULL) {
 highest_logged_row <- function(creator_key) {
   numbers <- suppressWarnings(as.numeric(read_project_log(creator_key)$row_id))
   if (any(!is.na(numbers))) max(numbers, na.rm = TRUE) else 0
+}
+
+# The submitter keys of a project, from its `metadata.rds`: one row for each
+# key ever made for it, in the order they were made. The number of a key is
+# its place in that order and never changes, since no key leaves the list.
+# `revoked_keys` holds the keys that are revoked and `key_labels` the label
+# of each key that has one. A project made before version 2.1 has neither,
+# and none of its keys is revoked or labelled.
+project_keys <- function(metadata) {
+  keys <- as.character(metadata$submitter_keys)
+  labels <- as.list(metadata$key_labels)
+  label <- vapply(keys, function(key) {
+    value <- labels[[key]]
+    if (is.null(value) || is.na(value)) "" else as.character(value)
+  }, character(1), USE.NAMES = FALSE)
+  data.frame(number = seq_along(keys), key = keys, label = label,
+             revoked = keys %in% as.character(metadata$revoked_keys),
+             stringsAsFactors = FALSE)
+}
+
+read_project_keys <- function(creator_key) {
+  project_keys(readRDS(file.path("projects", creator_key, "metadata.rds")))
+}
+
+# The keys of a project with their status, worked out from the keys and from
+# every record of the project: `revoked`, or else `used` when a record
+# entered with the key is in the project, included or excluded, or else
+# `unused`. `record` is the row number of that record, and `record_excluded`
+# says whether it is excluded.
+key_table <- function(keys, data) {
+  data <- with_status(data)
+  keys$record <- rep(NA_real_, nrow(keys))
+  keys$record_excluded <- rep(FALSE, nrow(keys))
+  if (nrow(data) > 0 && "submitter_key" %in% names(data)) {
+    at <- match(keys$key, data$submitter_key)
+    keys$record <- data$row_id[at]
+    keys$record_excluded <- !is.na(at) & data$Status[at] %in% "excluded"
+  }
+  keys$status <- ifelse(keys$revoked, "revoked",
+                        ifelse(!is.na(keys$record), "used", "unused"))
+  keys
+}
+
+# The key sheet of a project: each key with its number, its label and its
+# status. It does not hold the creator key.
+key_sheet <- function(keys, data) {
+  key_table(keys, data)[, c("number", "key", "label", "status")]
+}
+
+# One sentence on how many keys a project has in each status.
+key_counts_text <- function(keys) {
+  count <- function(status) sum(keys$status == status)
+  sprintf("Keys: %d. Unused: %d. Used: %d. Revoked: %d.", nrow(keys), count("unused"),
+          count("used"), count("revoked"))
+}
+
+# Every key in use: the creator key and the submitter keys of every project.
+keys_in_use <- function() {
+  if (!dir.exists("projects")) {
+    return(character())
+  }
+  folders <- list.dirs("projects", full.names = FALSE, recursive = FALSE)
+  keys <- folders
+  for (folder in folders) {
+    file <- file.path("projects", folder, "metadata.rds")
+    if (file.exists(file)) {
+      keys <- c(keys, as.character(readRDS(file)$submitter_keys))
+    }
+  }
+  keys
+}
+
+# `n` new keys that differ from each other and from every key in use.
+new_keys <- function(n) {
+  taken <- keys_in_use()
+  made <- character()
+  while (length(made) < n) {
+    key <- generate_project_key()
+    if (!key %in% c(taken, made)) {
+      made <- c(made, key)
+    }
+  }
+  made
+}
+
+# Changes the keys of a project in its `metadata.rds`, without taking the
+# lock. `change` gets the metadata and returns a list with the new metadata
+# and rows for the log, or NULL to leave the file as it is. The file is
+# written whole, and the log after it. Returns the keys as they are on disk
+# after the call.
+write_project_keys <- function(creator_key, change) {
+  path <- file.path("projects", creator_key, "metadata.rds")
+  result <- change(readRDS(path))
+  if (!is.null(result)) {
+    write_whole(result$metadata, path)
+    if (!is.null(result$log)) {
+      write_project_log(creator_key, result$log)
+    }
+  }
+  read_project_keys(creator_key)
+}
+
+# The same under the lock of the project's data, which every change of the
+# records takes too, so a change of the keys and a record saved at the same
+# moment are made one after the other.
+update_project_keys <- function(creator_key, change) {
+  lock <- filelock::lock(file.path("projects", creator_key, "data.lock"), timeout = 10000)
+  if (is.null(lock)) {
+    stop("the project is being saved by someone else, please try again")
+  }
+  on.exit(filelock::unlock(lock))
+  write_project_keys(creator_key, change)
+}
+
+# Adds `n` new keys at the end of a project's list, so their numbers continue.
+add_project_keys <- function(creator_key, n) {
+  update_project_keys(creator_key, function(metadata) {
+    made <- new_keys(n)
+    first <- length(metadata$submitter_keys) + 1
+    metadata$submitter_keys <- c(as.character(metadata$submitter_keys), made)
+    list(metadata = metadata, log = log_rows("key_add", key = first - 1 + seq_len(n)))
+  })
+}
+
+# Revokes the key with the number `number`, or restores it. A revoked key
+# opens nothing and saves nothing; its record, if it has one, stays as it is.
+# Returns whether the key changed, and the keys as they are on disk.
+set_key_revoked <- function(creator_key, number, revoked) {
+  done <- FALSE
+  keys <- update_project_keys(creator_key, function(metadata) {
+    key <- as.character(metadata$submitter_keys)[number]
+    if (length(key) != 1 || is.na(key) || (key %in% metadata$revoked_keys) == revoked) {
+      return(NULL)
+    }
+    before <- as.character(metadata$revoked_keys)
+    metadata$revoked_keys <- if (revoked) c(before, key) else setdiff(before, key)
+    done <<- TRUE
+    list(metadata = metadata,
+         log = log_rows(if (revoked) "key_revoke" else "key_restore", key = number))
+  })
+  list(done = done, keys = keys)
+}
+
+# The longest label a key can have.
+key_label_limit <- 100
+
+# Gives the key with the number `number` a label, or empties its label. A
+# label notes who received the key, so it can hold a name: it is kept with
+# the keys and shown in the key list and on the key sheet only. A label
+# longer than the limit or with a line break is refused, as `problem` says.
+set_key_label <- function(creator_key, number, label) {
+  label <- trimws(as.character(label))
+  if (length(label) != 1 || is.na(label)) {
+    label <- ""
+  }
+  problem <- if (nchar(label) > key_label_limit) "long" else if (grepl("[\r\n]", label)) "lines"
+  if (!is.null(problem)) {
+    return(list(done = FALSE, problem = problem, keys = read_project_keys(creator_key)))
+  }
+  done <- FALSE
+  keys <- update_project_keys(creator_key, function(metadata) {
+    key <- as.character(metadata$submitter_keys)[number]
+    labels <- as.list(metadata$key_labels)
+    old <- if (length(key) == 1 && !is.na(key)) labels[[key]]
+    if (length(key) != 1 || is.na(key) || identical(if (is.null(old)) "" else old, label)) {
+      return(NULL)
+    }
+    labels[[key]] <- if (label == "") NULL else label
+    metadata$key_labels <- labels
+    done <<- TRUE
+    list(metadata = metadata, log = log_rows("key_label", key = number))
+  })
+  list(done = done, problem = NULL, keys = keys)
+}
+
+# Empties the label of the key `key`, when it has one. Called under the lock
+# of the project's data when the record entered with the key is deleted for
+# good.
+forget_key_label <- function(creator_key, key) {
+  write_project_keys(creator_key, function(metadata) {
+    labels <- as.list(metadata$key_labels)
+    if (is.null(labels[[key]])) {
+      return(NULL)
+    }
+    labels[[key]] <- NULL
+    metadata$key_labels <- labels
+    list(metadata = metadata,
+         log = log_rows("key_label", key = match(key, as.character(metadata$submitter_keys))))
+  })
 }
 
 # Writes `object` to `file` by writing it under a name that ends in `.new` and
@@ -605,16 +801,34 @@ update_project_data <- function(creator_key, change) {
 # nothing is added and the IDs in question are returned in `duplicates`.
 # When `questionnaire` is given and the project has moved to another version
 # of its questionnaire since, nothing is added and `stale` is TRUE, because
-# the records follow the version they were entered with. The new records are
-# included, and the log gains a row for each, with `action` as its action.
+# the records follow the version they were entered with. A submitter key
+# saves one record: when a record comes with a key that is revoked, or that
+# already has a record in the project, included or excluded, nothing is added
+# and `key_problem` is "revoked" or "used". This is checked here, under the
+# lock, so that two pages opened with one key cannot both save. The new
+# records are included, and the log gains a row for each, with `action` as
+# its action.
 add_records <- function(creator_key, records, questionnaire = NULL, action = "add") {
   duplicates <- character()
   stale <- FALSE
+  key_problem <- NULL
   data <- update_project_data(creator_key, function(current) {
     if (!is.null(questionnaire) &&
         !identical(questionnaire, read_project_questionnaire(creator_key))) {
       stale <<- TRUE
       return(NULL)
+    }
+    given <- unique(stats::na.omit(as.character(records$submitter_key)))
+    if (length(given) > 0) {
+      keys <- read_project_keys(creator_key)
+      key_problem <<- if (any(given %in% keys$key[keys$revoked])) {
+        "revoked"
+      } else if (any(given %in% current$submitter_key)) {
+        "used"
+      }
+      if (!is.null(key_problem)) {
+        return(NULL)
+      }
     }
     duplicates <<- unique(records$id[tolower(records$id) %in% tolower(current$id)])
     if (length(duplicates) > 0) {
@@ -625,8 +839,8 @@ add_records <- function(creator_key, records, questionnaire = NULL, action = "ad
     list(data = rbind(current, records),
          log = if (nrow(records) > 0) log_rows(action, records$row_id))
   })
-  list(added = !stale && length(duplicates) == 0, duplicates = duplicates, data = data,
-       stale = stale)
+  list(added = !stale && is.null(key_problem) && length(duplicates) == 0,
+       duplicates = duplicates, data = data, stale = stale, key_problem = key_problem)
 }
 
 # The versions of a project's questionnaire, oldest first: the number of each,
@@ -792,10 +1006,11 @@ forget_removed_answers <- function(creator_key, id) {
 # Deletes an excluded record for good, once the creator has typed its ID.
 # Under the lock it checks again that the record is there, that it is
 # excluded and that the typed ID, without spaces around it, is its own. The
-# rows with that ID then leave the files of removed answers, and after them
-# the record leaves the data, so a write that fails leaves the record in
-# place, still excluded. Returns whether it was deleted, and else why not:
-# "gone", "included" or "id".
+# rows with that ID then leave the files of removed answers, the key the
+# record was entered with loses its label, and after them the record leaves
+# the data, so a write that fails leaves the record in place, still excluded.
+# Returns whether it was deleted, and else why not: "gone", "included" or
+# "id".
 delete_for_good <- function(creator_key, row_id, typed_id) {
   # `check` runs only when the record is there
   reason <- "gone"
@@ -810,6 +1025,10 @@ delete_for_good <- function(creator_key, row_id, typed_id) {
       return(FALSE)
     }
     forget_removed_answers(creator_key, current$id[row])
+    key <- current$submitter_key[row]
+    if (length(key) == 1 && !is.na(key)) {
+      forget_key_label(creator_key, key)
+    }
     TRUE
   })
   list(deleted = is.null(reason), reason = reason, data = data)
@@ -965,6 +1184,10 @@ load_project <- function(key) {
         
         # Check if this is a submitter key
         if (!is.null(metadata$submitter_keys) && key %in% metadata$submitter_keys) {
+          # A revoked key opens nothing
+          if (key %in% metadata$revoked_keys) {
+            return(list(access_type = "revoked"))
+          }
           data_file <- file.path("projects", proj_key, "data.rds")
           data <- if (file.exists(data_file)) readRDS(data_file) else data.frame()
           
@@ -1024,6 +1247,40 @@ uploaded_data_table <- function(data, can_delete) {
 
   datatable(display_data,
             escape = c("row_id", "id", "timestamp", "Status"),
+            options = list(pageLength = 10))
+}
+
+# Table of a project's submitter keys for its creator, from key_table(): each
+# key with its number, its label, the record entered with it, its status and
+# its buttons, Label and Revoke or Restore. Only the Actions column holds
+# HTML; the other columns are escaped, so a label is shown as it was typed.
+submitter_keys_table <- function(keys) {
+  button <- function(input, number, label) {
+    sprintf('<button onclick="Shiny.setInputValue(\'%s\', %d, {priority: \'event\'})">%s</button>',
+            input, number, label)
+  }
+  display <- data.frame(
+    Number = keys$number,
+    Key = keys$key,
+    Label = keys$label,
+    Record = ifelse(is.na(keys$record), "",
+                    paste0(keys$record, ifelse(keys$record_excluded, " (excluded)", ""))),
+    Status = keys$status,
+    Actions = paste(button("labelKey", keys$number, "Label"),
+                    ifelse(keys$revoked, button("restoreKey", keys$number, "Restore"),
+                           button("revokeKey", keys$number, "Revoke"))),
+    stringsAsFactors = FALSE
+  )
+  datatable(display, rownames = FALSE,
+            escape = c("Number", "Key", "Label", "Record", "Status"),
+            options = list(pageLength = 10))
+}
+
+# Table of a project's log for its creator, the newest change first, with a
+# heading for each of the columns of the log.
+project_log_table <- function(log) {
+  names(log) <- c("Time", "Action", "Record", "Key", "Question", "Old Answer", "New Answer")
+  datatable(log[rev(seq_len(nrow(log))), , drop = FALSE], rownames = FALSE,
             options = list(pageLength = 10))
 }
 
@@ -1607,6 +1864,8 @@ server <- function(input, output, session) {
     allRecords = data.frame(),  # Every record of it, the excluded ones too
     pendingDelete = NULL,  # The record a deletion for good waits on
     pendingEdit = NULL,  # The record being edited, with its questionnaire
+    keys = NULL,  # The submitter keys of the open project, for its creator
+    pendingLabel = NULL,  # The number of the key whose label is being edited
     uploadMethod = NULL,
     tempKeys = NULL,
     accessType = NULL,  # "creator" or "submitter"
@@ -1625,6 +1884,16 @@ server <- function(input, output, session) {
     data <- with_status(if (is.null(data)) data.frame() else data)
     values$allRecords <- data
     values$projectData <- included_records(data)
+  }
+
+  # Sets the keys of the session from the keys as they are on disk, with
+  # their labels and which are revoked. values$currentProject$submitter_keys
+  # stays the list of every key.
+  set_keys <- function(keys) {
+    values$keys <- keys
+    if (!is.null(keys) && !is.null(values$currentProject)) {
+      values$currentProject$submitter_keys <- keys$key
+    }
   }
   
   # Main UI renderer: single page workflow
@@ -1801,6 +2070,10 @@ server <- function(input, output, session) {
                 p(style = "margin-top: 10px;", deidentified_note(values$questionnaire))
             ),
             div(class = "section-container",
+                h2(class = "section-header", icon("key"), " Submitter Keys"),
+                uiOutput("keysSection")
+            ),
+            div(class = "section-container",
                 h2(class = "section-header", icon("history"), " Questionnaire Versions"),
                 uiOutput("versionsSection")
             ),
@@ -1836,6 +2109,12 @@ server <- function(input, output, session) {
                 uiOutput("reportGeneration")
             ),
             
+            # Submitter Keys Section
+            div(class = "section-container",
+                h2(class = "section-header", icon("key"), " Submitter Keys"),
+                uiOutput("keysSection")
+            ),
+
             # Questionnaire Versions Section
             div(class = "section-container",
                 h2(class = "section-header", icon("history"), " Questionnaire Versions"),
@@ -1982,14 +2261,12 @@ server <- function(input, output, session) {
       return()
     }
     
-    creator_key <- generate_project_key()
-    
-    # Generate submitter keys based on expected participants
+    # The creator key and one submitter key for each expected participant,
+    # each different from the others and from every key in use
     num_participants <- as.numeric(input$expectedParticipants)
-    submitter_keys <- character(num_participants)
-    for(i in 1:num_participants) {
-      submitter_keys[i] <- generate_project_key()
-    }
+    keys <- new_keys(num_participants + 1)
+    creator_key <- keys[1]
+    submitter_keys <- keys[-1]
     
     # Create project info
     school_level_labels <- list(
@@ -2039,6 +2316,7 @@ server <- function(input, output, session) {
     save_project(input$className, creator_key, submitter_keys, data.frame(), project_info,
                  questionnaire_path)
     values$versionHistory <- read_version_history(creator_key)
+    set_keys(read_project_keys(creator_key))
     
     removeModal()
     
@@ -2147,7 +2425,12 @@ server <- function(input, output, session) {
     req(input$recallKey)
     
     project_data <- load_project(input$recallKey)
-    
+
+    if (identical(project_data$access_type, "revoked")) {
+      showNotification(revoked_message, type = "error", duration = NULL)
+      return()
+    }
+
     if (!is.null(project_data)) {
       values$currentProject <- list(
         name = project_data$metadata$project_name,
@@ -2161,7 +2444,10 @@ server <- function(input, output, session) {
       values$questionnaire <- project_data$questionnaire
       values$versionHistory <- read_version_history(project_data$metadata$creator_key)
       values$upgradePlan <- NULL
-      
+      set_keys(if (project_data$access_type == "creator") {
+        read_project_keys(project_data$metadata$creator_key)
+      })
+
       if (project_data$access_type == "submitter") {
         values$submitterKey <- project_data$submitter_key
         
@@ -2236,6 +2522,12 @@ server <- function(input, output, session) {
   stale_message <- paste("The questionnaire of this project has moved to a new version since you",
                          "opened it, so nothing was saved. Close the project and open it again",
                          "to use the new version.")
+
+  # Said to the holder of a submitter key that is revoked, and of one that
+  # has already saved its record.
+  revoked_message <- paste("This key has been revoked. The person who runs the project can",
+                           "restore it.")
+  used_message <- "A record has already been saved with this key, so nothing was saved."
   
   # The versions of the questionnaire, and the upgrade to a new one
   output$versionsSection <- renderUI({
@@ -2394,6 +2686,9 @@ server <- function(input, output, session) {
   observeEvent(input$refreshProject, {
     req(values$currentProject)
     set_records(read_project_data(values$currentProject$creator_key))
+    if (identical(values$accessType, "creator")) {
+      set_keys(read_project_keys(values$currentProject$creator_key))
+    }
     showNotification(paste("Data reloaded. Participants:", length(unique(values$projectData$id))),
                      type = "message")
   })
@@ -2405,6 +2700,8 @@ server <- function(input, output, session) {
     set_records(data.frame())
     values$pendingDelete <- NULL
     values$pendingEdit <- NULL
+    values$keys <- NULL
+    values$pendingLabel <- NULL
     values$uploadMethod <- NULL
     values$accessType <- NULL
     values$submitterKey <- NULL
@@ -2613,6 +2910,11 @@ server <- function(input, output, session) {
       showNotification(stale_message, type = "error", duration = NULL)
       return()
     }
+    if (!is.null(result$key_problem)) {
+      showNotification(if (result$key_problem == "revoked") revoked_message else used_message,
+                       type = "error", duration = NULL)
+      return()
+    }
     if (!result$added) {
       showNotification("This ID already exists in the project!", type = "error")
       return()
@@ -2681,13 +2983,20 @@ server <- function(input, output, session) {
       return()
     }
     values$pendingDelete <- record$row_id
+    # The number of the key the record was entered with, if it has one
+    key_number <- if (!is.null(values$keys)) match(record$submitter_key, values$keys$key) else NA
     showModal(modalDialog(
       title = paste("Delete Record", record$row_id, "for Good"),
       p("Record ", record$row_id, " has the participant ID ", tags$strong(record$id), "."),
       p("Deleting it removes its answers from the project, from the files of earlier versions",
         "and from the log, which keeps only that a record was deleted. It cannot be undone."),
-      p("After the deletion the ID can be entered again, and the submitter key of the record,",
-        "if it has one, reads as unused, so its participant could submit again."),
+      p("After the deletion the ID can be entered again."),
+      if (!is.na(key_number)) {
+        p("The record was entered with key ", tags$strong(key_number, .noWS = "after"),
+          ". After the deletion that key has no label and reads as unused, so its participant",
+          "could submit again. To prevent that, revoke key ", tags$strong(key_number),
+          " under Submitter Keys, before the deletion or after it.")
+      },
       textInput("deleteConfirmId", "Type the participant ID of this record to confirm:"),
       footer = tagList(
         modalButton("Cancel"),
@@ -2704,6 +3013,7 @@ server <- function(input, output, session) {
       return()
     }
     set_records(result$data)
+    set_keys(read_project_keys(values$currentProject$creator_key))
     if (!result$deleted) {
       showNotification(switch(result$reason,
                               id = "The ID typed is not the ID of this record. Nothing was deleted.",
@@ -2780,6 +3090,114 @@ server <- function(input, output, session) {
     }
   })
 
+  # The submitter keys of the project, for its creator, with the status of
+  # each worked out from every record
+  keys_with_status <- reactive({
+    req(values$accessType == "creator", values$keys)
+    key_table(values$keys, values$allRecords)
+  })
+
+  output$keysSection <- renderUI({
+    req(values$accessType == "creator", values$keys)
+    tagList(
+      p(key_counts_text(keys_with_status())),
+      p("Each participant gets one key, and a key saves one record. A revoked key opens",
+        "nothing and can be restored. A label notes who received a key. It can hold a name,",
+        "so it is shown here and on the key sheet and nowhere else."),
+      DT::dataTableOutput("keysTable"),
+      div(style = "margin-top: 15px;",
+          numericInput("newKeyCount", "Number of new keys (1 to 200):", value = 1, min = 1,
+                       max = 200, step = 1, width = "250px"),
+          actionButton("addKeys", "Add Keys", class = "btn-dartmouth", icon = icon("plus")),
+          downloadButton("downloadKeySheet", "Download the Key Sheet (CSV)",
+                         class = "btn btn-default")
+      )
+    )
+  })
+
+  keys_widget <- reactive(submitter_keys_table(keys_with_status()))
+  output$keysTable <- DT::renderDataTable(keys_widget())
+
+  output$downloadKeySheet <- downloadHandler(
+    filename = function() paste0(values$currentProject$name, "_keys_", Sys.Date(), ".csv"),
+    content = function(file) {
+      write.csv(key_sheet(values$keys, values$allRecords), file, row.names = FALSE)
+    }
+  )
+
+  # Revoke a key, or restore one
+  change_key <- function(number, revoked) {
+    req(values$accessType == "creator")
+    result <- try_save(set_key_revoked(values$currentProject$creator_key, number, revoked))
+    if (is.null(result)) {
+      return()
+    }
+    set_keys(result$keys)
+    if (result$done) {
+      showNotification(paste("Key", number, if (revoked) "revoked" else "restored"),
+                       type = "message")
+    }
+  }
+  observeEvent(input$revokeKey, change_key(input$revokeKey, TRUE))
+  observeEvent(input$restoreKey, change_key(input$restoreKey, FALSE))
+
+  # Give a key a label, change it or empty it, in a dialog
+  observeEvent(input$labelKey, {
+    req(values$accessType == "creator", values$keys)
+    key <- values$keys[values$keys$number %in% input$labelKey, , drop = FALSE]
+    if (nrow(key) != 1) {
+      return()
+    }
+    values$pendingLabel <- key$number
+    showModal(modalDialog(
+      title = paste("Label of Key", key$number),
+      p("A label notes who received the key ", tags$strong(key$key, .noWS = "after"), ".",
+        "Leave it empty to remove the label."),
+      textInput("keyLabelText", paste0("Label (up to ", key_label_limit, " characters):"),
+                value = key$label),
+      footer = tagList(
+        modalButton("Cancel"),
+        actionButton("saveKeyLabel", "Save Label", class = "btn-dartmouth")
+      )
+    ))
+  })
+
+  observeEvent(input$saveKeyLabel, {
+    req(values$accessType == "creator", values$pendingLabel)
+    result <- try_save(set_key_label(values$currentProject$creator_key, values$pendingLabel,
+                                     input$keyLabelText))
+    if (is.null(result)) {
+      return()
+    }
+    set_keys(result$keys)
+    if (!is.null(result$problem)) {
+      showNotification(paste0("A label has at most ", key_label_limit,
+                              " characters, on one line. Nothing was saved."), type = "error")
+      return()
+    }
+    values$pendingLabel <- NULL
+    removeModal()
+    if (result$done) {
+      showNotification("Label saved.", type = "message")
+    }
+  })
+
+  # Add keys at the end of the list
+  observeEvent(input$addKeys, {
+    req(values$accessType == "creator")
+    n <- suppressWarnings(as.numeric(input$newKeyCount))
+    if (length(n) != 1 || is.na(n) || n != round(n) || n < 1 || n > 200) {
+      showNotification("Give a whole number of new keys, from 1 to 200.", type = "error")
+      return()
+    }
+    keys <- try_save(add_project_keys(values$currentProject$creator_key, n))
+    if (is.null(keys)) {
+      return()
+    }
+    set_keys(keys)
+    showNotification(paste(n, if (n == 1) "key added." else "keys added."), type = "message")
+  })
+
   # The log of the project's changes, for its creator, shown again after
   # every change
   output$logSection <- renderUI({
@@ -2791,9 +3209,10 @@ server <- function(input, output, session) {
           "first change made since.")
       },
       p("Each change to the records adds a row: the time, the action, the record's number,",
-        "and for an edit the question, its old answer and its new one. The log holds no",
-        "participant ID, no answer to a question marked as an identifier, and no answer of a",
-        "record deleted for good."),
+        "and for an edit the question, its old answer and its new one. Each change to the",
+        "submitter keys adds a row with the number of the key. The log holds no participant",
+        "ID, no key, no label of a key, no answer to a question marked as an identifier, and",
+        "no answer of a record deleted for good."),
       DT::dataTableOutput("logTable"),
       downloadButton("downloadLog", "Download the Log (CSV)", class = "btn btn-default")
     )
@@ -2802,10 +3221,8 @@ server <- function(input, output, session) {
   output$logTable <- DT::renderDataTable({
     req(values$currentProject)
     values$allRecords
-    log <- read_project_log(values$currentProject$creator_key)
-    names(log) <- c("Time", "Action", "Record", "Question", "Old Answer", "New Answer")
-    datatable(log[rev(seq_len(nrow(log))), , drop = FALSE], rownames = FALSE,
-              options = list(pageLength = 10))
+    values$keys
+    project_log_table(read_project_log(values$currentProject$creator_key))
   })
 
   output$downloadLog <- downloadHandler(

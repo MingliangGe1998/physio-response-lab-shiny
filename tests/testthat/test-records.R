@@ -398,7 +398,7 @@ test_that("the log names its columns and each action, and holds no participant I
     expect_false(grepl("made before version 2.1", section, fixed = TRUE))
   })
   log <- app$read_project_log(key)
-  expect_equal(names(log), c("time", "action", "row_id", "question", "old", "new"))
+  expect_equal(names(log), c("time", "action", "row_id", "key", "question", "old", "new"))
   expect_equal(log$action, c("upload", "upload", "exclude", "restore"))
   expect_false(any(grepl("up-3", readLines(file.path("projects", key, "log.csv")), fixed = TRUE)))
 })
