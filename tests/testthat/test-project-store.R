@@ -71,6 +71,29 @@ test_that("an ID that is already in the project is refused, whatever the letter 
   expect_equal(app$read_project_data("CREATOR1")$id, "p01")
 })
 
+test_that("records that have one ID between them are refused, whatever the letter case", {
+  local_workdir()
+  app$save_project("Demo Class", "CREATOR1", "SUBMIT01", data.frame())
+  app$add_records("CREATOR1", record("p09"))
+
+  result <- app$add_records("CREATOR1", record(c("s01", "S01", "s02", "s02", "s03")))
+  expect_false(result$added)
+  expect_equal(result$repeated, c("s01", "S01", "s02"))
+  expect_equal(result$duplicates, character())
+  expect_equal(app$read_project_data("CREATOR1")$id, "p09")
+
+  both <- app$add_records("CREATOR1", record(c("P09", "s04", "s04")))
+  expect_false(both$added)
+  expect_equal(both$repeated, "s04")
+  expect_equal(both$duplicates, "P09")
+  expect_equal(app$upload_id_message(both),
+               paste("These IDs are in the file more than once: s04.",
+                     "These IDs are already in the project: P09. Nothing was uploaded."))
+
+  expect_true(app$add_records("CREATOR1", record(c("s01", "s02", "s03")))$added)
+  expect_equal(app$read_project_data("CREATOR1")$id, c("p09", "s01", "s02", "s03"))
+})
+
 test_that("the CSV copy follows the data, also when the last record is deleted", {
   local_workdir()
   app$save_project("Demo Class", "CREATOR1", "SUBMIT01", data.frame())

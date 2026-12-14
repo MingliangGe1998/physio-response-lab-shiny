@@ -31,19 +31,6 @@ project_text <- function(creator_key) {
   }))
 }
 
-# Keeps the dialogs that the server would show, until the test that called
-# this ends, and returns a function that gives the text of the last one, with
-# its tags removed and every run of spaces and line breaks made one space.
-keep_dialogs <- function(env = parent.frame()) {
-  shown <- NULL
-  assign("showModal", function(ui, session = NULL) shown <<- ui, envir = app)
-  withr::defer(rm("showModal", envir = app), envir = env)
-  function(html = FALSE) {
-    page <- as.character(shown)
-    if (html) page else gsub("\\s+", " ", gsub("<[^>]+>", "", page))
-  }
-}
-
 # Makes generate_project_key() give the keys of `queue`, one after the other,
 # until the test that called this ends.
 keys_from <- function(queue, env = parent.frame()) {

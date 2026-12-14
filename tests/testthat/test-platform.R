@@ -22,3 +22,16 @@ test_that("the file of keys is headed with the name of the platform", {
     expect_true(any(grepl("Participant 2: ", keys, fixed = TRUE)))
   })
 })
+
+test_that("the home page names the seven sections of the BIOL 3 activity", {
+  shiny::testServer(app$server, {
+    home <- gsub("\\s+", " ", gsub("<[^>]+>", "", as.character(output$mainUI$html)))
+    expect_true(grepl("The form has seven sections: Pre-Quiz, Post-Quiz, and the five sections",
+                      home, fixed = TRUE))
+    expect_false(grepl("five experimental sections", home, fixed = TRUE))
+    expect_length(app$experiment_sections, 7)
+    for (section in app$experiment_sections) {
+      expect_true(grepl(section, home, fixed = TRUE), info = section)
+    }
+  })
+})

@@ -415,3 +415,17 @@ test_that("the log of a project made before version 2.1 says where it begins", {
     expect_true(grepl("made before version 2.1", as.character(output$logSection$html), fixed = TRUE))
   })
 })
+
+test_that("the dialogs that edit a record and delete it for good put no space before a full stop", {
+  local_workdir()
+  dialog <- keep_dialogs()
+  shiny::testServer(app$server, {
+    create_project(session)
+    enter_participant(session, "p01")
+    session$setInputs(editRow = 1)
+    expect_true(grepl("Participant ID: p01. The ID is not edited", dialog(), fixed = TRUE))
+    session$setInputs(excludeRow = 1)
+    session$setInputs(deleteRow = 1)
+    expect_true(grepl("Record 1 has the participant ID p01.", dialog(), fixed = TRUE))
+  })
+})

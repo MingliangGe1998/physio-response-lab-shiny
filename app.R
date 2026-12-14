@@ -798,7 +798,9 @@ update_project_data <- function(creator_key, change) {
 }
 
 # Adds records to a project. If one of the IDs is already in the project,
-# nothing is added and the IDs in question are returned in `duplicates`.
+# nothing is added and the IDs in question are returned in `duplicates`. If
+# two of the new records have one ID between them, in any letter case,
+# nothing is added and those IDs are returned in `repeated`.
 # When `questionnaire` is given and the project has moved to another version
 # of its questionnaire since, nothing is added and `stale` is TRUE, because
 # the records follow the version they were entered with. A submitter key
@@ -810,6 +812,7 @@ update_project_data <- function(creator_key, change) {
 # its action.
 add_records <- function(creator_key, records, questionnaire = NULL, action = "add") {
   duplicates <- character()
+  repeated <- character()
   stale <- FALSE
   key_problem <- NULL
   data <- update_project_data(creator_key, function(current) {
@@ -830,8 +833,10 @@ add_records <- function(creator_key, records, questionnaire = NULL, action = "ad
         return(NULL)
       }
     }
-    duplicates <<- unique(records$id[tolower(records$id) %in% tolower(current$id)])
-    if (length(duplicates) > 0) {
+    lower <- tolower(records$id)
+    repeated <<- unique(records$id[lower %in% lower[duplicated(lower)]])
+    duplicates <<- unique(records$id[lower %in% tolower(current$id)])
+    if (length(repeated) > 0 || length(duplicates) > 0) {
       return(NULL)
     }
     records$row_id <- next_row_ids(current, nrow(records), highest_logged_row(creator_key))
@@ -839,8 +844,25 @@ add_records <- function(creator_key, records, questionnaire = NULL, action = "ad
     list(data = rbind(current, records),
          log = if (nrow(records) > 0) log_rows(action, records$row_id))
   })
-  list(added = !stale && is.null(key_problem) && length(duplicates) == 0,
-       duplicates = duplicates, data = data, stale = stale, key_problem = key_problem)
+  list(added = !stale && is.null(key_problem) && length(duplicates) == 0 && length(repeated) == 0,
+       duplicates = duplicates, repeated = repeated, data = data, stale = stale,
+       key_problem = key_problem)
+}
+
+# What an upload says when it is refused for its IDs: the ones that the file
+# has more than once, and the ones that the project already holds.
+upload_id_message <- function(result) {
+  paste(c(
+    if (length(result$repeated) > 0) {
+      paste0("These IDs are in the file more than once: ",
+             paste(result$repeated, collapse = ", "), ".")
+    },
+    if (length(result$duplicates) > 0) {
+      paste0("These IDs are already in the project: ",
+             paste(result$duplicates, collapse = ", "), ".")
+    },
+    "Nothing was uploaded."
+  ), collapse = " ")
 }
 
 # The versions of a project's questionnaire, oldest first: the number of each,
@@ -1918,8 +1940,9 @@ server <- function(input, output, session) {
                its questionnaire that it was made with, and its creator can move it to a new
                version with its data."),
             h3("The Example: the BIOL 3 Activity", style = "color: #00693e; margin: 25px 0 20px;"),
-            p("This activity facilitates data collection for understanding physiological responses to different stimuli. 
-               The activity consists of five experimental sections designed to elicit various physiological and psychological states:"),
+            p("This activity facilitates data collection for understanding physiological responses to different stimuli.
+               The form has seven sections: Pre-Quiz, Post-Quiz, and the five sections of the experimental
+               protocol below, which are designed to elicit various physiological and psychological states:"),
             
             div(class = "protocol-section",
                 h5("Experimental Protocol"),
@@ -2987,7 +3010,8 @@ server <- function(input, output, session) {
     key_number <- if (!is.null(values$keys)) match(record$submitter_key, values$keys$key) else NA
     showModal(modalDialog(
       title = paste("Delete Record", record$row_id, "for Good"),
-      p("Record ", record$row_id, " has the participant ID ", tags$strong(record$id), "."),
+      p("Record ", record$row_id, " has the participant ID ",
+        tags$strong(record$id, .noWS = "after"), "."),
       p("Deleting it removes its answers from the project, from the files of earlier versions",
         "and from the log, which keeps only that a record was deleted. It cannot be undone."),
       p("After the deletion the ID can be entered again."),
@@ -3046,7 +3070,8 @@ server <- function(input, output, session) {
     values$pendingEdit <- list(row_id = record$row_id, questionnaire = values$questionnaire)
     showModal(modalDialog(
       title = paste("Edit Record", record$row_id),
-      p("Participant ID: ", tags$strong(record$id), ". The ID is not edited: to change it,",
+      p("Participant ID: ", tags$strong(record$id, .noWS = "after"),
+        ". The ID is not edited: to change it,",
         "exclude the record and enter it again."),
       record_form(values$questionnaire, prefix = "edit_", record = record),
       size = "l",
@@ -3294,8 +3319,8 @@ server <- function(input, output, session) {
       df$timestamp <- Sys.time()
       df$submitter_key <- NA
       
-      # Add the records to the project file. The duplicate check is made
-      # there, against the records on disk.
+      # Add the records to the project file. The IDs are checked there,
+      # against the records on disk and among the rows of the file.
       result <- add_records(values$currentProject$creator_key, df, values$questionnaire,
                             action = "upload")
       set_records(result$data)
@@ -3304,8 +3329,7 @@ server <- function(input, output, session) {
         return()
       }
       if (!result$added) {
-        showNotification(paste("Duplicate IDs found:", paste(result$duplicates, collapse = ", ")), 
-                         type = "error")
+        showNotification(upload_id_message(result), type = "error")
         return()
       }
       

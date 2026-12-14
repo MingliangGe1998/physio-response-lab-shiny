@@ -120,6 +120,31 @@ test_that("the demo file uploads as 50 participants and is not added twice", {
   })
 })
 
+test_that("an upload with two rows of one ID stores nothing, and the creator is told the IDs", {
+  local_workdir()
+  notes <- keep_notifications()
+  rows <- read.csv(demo_file, check.names = FALSE, colClasses = "character")[1:4, ]
+  rows$netid <- c("s01", "S01", "s02", "s02")
+  twice_file <- file.path(getwd(), "one_id_twice.csv")
+  write.csv(rows, twice_file, row.names = FALSE)
+
+  shiny::testServer(app$server, {
+    create_project(session)
+    upload_file(session, twice_file)
+    expect_equal(nrow(values$projectData), 0)
+    expect_equal(rows_on_disk(values$currentProject$creator_key), 0)
+    expect_equal(tail(notes(), 1),
+                 "These IDs are in the file more than once: s01, S01, s02. Nothing was uploaded.")
+
+    upload_file(session, demo_file)
+    again <- file.path(getwd(), "again.csv")
+    file.copy(demo_file, again)
+    upload_file(session, again)
+    expect_equal(nrow(values$projectData), 50)
+    expect_match(tail(notes(), 1), "^These IDs are already in the project: student")
+  })
+})
+
 test_that("extra header rows from a survey export are dropped on upload", {
   local_workdir()
   demo <- read.csv(demo_file, check.names = FALSE, colClasses = "character")
