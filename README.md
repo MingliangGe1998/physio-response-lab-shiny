@@ -1,8 +1,8 @@
 # Questionnaire Data Collection and Analysis Platform
 
-A Shiny app for handing out a questionnaire, collecting the answers and managing the data. Anyone can make a project with a questionnaire of their own, give a key to each participant, take answers through a form or as a file, and look at the records, a summary and an export. Each value is checked against the questionnaire when it comes in. The 2025 BIOL 3 activity at Dartmouth comes with the app as a built-in example, to use as it is or to adapt as a template.
+A Shiny app for handing out a questionnaire, collecting the answers and managing the data. Anyone can make a project with a questionnaire of their own, give a key to each participant, take answers through a form or as a file, and look at the records, a summary and an export. Each value is checked against the questionnaire when it comes in. The creator of a project can edit or exclude a record and revoke a key, and the project keeps a log of these changes. The 2025 BIOL 3 activity at Dartmouth comes with the app as a built-in example, to use as it is or to adapt as a template.
 
-The app grew from a tool for that activity, and the repository keeps the tool's name. I built the tool in 2025 as a Research Data Analyst at Dartmouth, for the BIOL 3 class. That year 48 students answered in a Qualtrics survey, and I uploaded the export to the app for the analysis. Students could not yet submit through the app itself. Version 1 of this repository holds that tool, the tests written for it before release, and the fixes that followed. Version 2 makes it a platform for any questionnaire.
+The app grew from a tool for that activity, and the repository keeps the tool's name. I built the tool in 2025 as a Research Data Analyst at Dartmouth, for the BIOL 3 class. That year 48 students answered in a Qualtrics survey, and I uploaded the export to the app for the analysis. Students could not yet submit through the app itself. Version 1 of this repository holds that tool, the tests written for it before release, and the fixes that followed. Version 2 makes it a platform for any questionnaire, and version 2.1 adds the management of the records and of the keys.
 
 ![Heart rate by section in the BIOL 3 example, with the test of each section against baseline](screenshots/analysis.png)
 
@@ -35,13 +35,21 @@ A project holds one questionnaire. Creating a project gives its creator a creato
 
 Answers come in through a form, one participant at a time, or as a CSV or Excel file for the whole group. A survey export can be uploaded as it is. The app drops the extra header rows, reads a `netid` column as the participant ID, and keeps the ID and the columns of the questionnaire. Names, e-mail addresses, IP addresses and coordinates in the file are not stored unless the questionnaire asks for them.
 
+A project holds each participant ID once, whatever the letter case. An entry or a file with an ID that the project already holds is not stored, and neither is a file that has one ID in two rows. The message of an upload names the IDs.
+
 A value that cannot be right is refused on the form and in an upload: a number outside its refusing range, a fraction where a whole number is asked for, or a code that is not one of the answers of a choice. An upload that holds such a value is not stored at all, and the message lists each such value with its participant ID and column, up to ten of them. A value outside the usual range is stored and flagged.
 
-A participant with a submitter key can enter their own record once. Several people can work in one project at the same time, because every change is written to the project file at once: the app takes a file lock, reads the file again, applies the change and writes the result. A file is written under another name first and then moved into place in one step, so a project that is opened during a save is never read half written.
+A submitter key saves one record. Several people can work in one project at the same time, because every change is written to the project file at once: the app takes a file lock, reads the file again, applies the change and writes the result. Whether a key has already saved a record is checked at that point, under the lock, so two pages opened with the same key cannot both save. A file is written under another name first and then moved into place in one step, so a project that is opened during a save is never read half written.
 
 A project stays on the version of its questionnaire that it was made with. Its creator can move it to a new version: the app shows first what would change, carries the answers over to the questions that stay, refuses the upgrade while the new version would refuse a stored answer, and keeps every earlier version and the answers to removed questions in the project folder.
 
-For the creator the app shows the records, a summary of the answers and an export. The summary has a table for the numbers, one for the choices and one for the text questions, and a chart of one question. The export comes in full or without identifiers. The copy without identifiers leaves out the answers to the questions marked as identifiers, gives each participant a number in place of the ID, and leaves out the time of each record.
+For the creator the app shows the records, a summary of the answers and an export. The summary has a table for the numbers, one for the choices and one for the text questions, and a chart of one question. The export comes in full or without identifiers. The copy without identifiers leaves out the answers to the questions marked as identifiers, gives each participant a number in place of the ID, and leaves out the time of each record. Its rows stay in the order in which the records were entered.
+
+The creator manages the records in the table that lists them. A record can be edited in a dialog that shows the project's form, and it can be excluded and restored. An excluded record stays in the project and is left out of the summary, the analysis, the reports and the exports, while its ID stays taken and its key stays used. An excluded record can be deleted for good after its participant ID is typed. The number of a record is never given to another record.
+
+The creator manages the submitter keys in a list. Each key has its number, a label, the record entered with it and a status: unused, used or revoked. A revoked key opens nothing, and it can be restored. A label notes who received a key. It can hold a name, so it is shown in the list and on the key sheet and nowhere else, and it is emptied when the record entered with the key is deleted for good. The creator can add keys and download the key sheet as a CSV file at any time.
+
+Every project keeps a log of these changes: the time, the action, the number of the record or of the key, and for an edit the question with its old and its new answer. The log holds no participant ID, no key, no label, no answer to a question marked as an identifier, and no answer of a record deleted for good. The creator can read it in the app and download it.
 
 ## The BIOL 3 example
 
@@ -84,9 +92,9 @@ It was tested with R 4.5.0 and Shiny 1.11.1 on macOS, and with R 4.3.3 and Shiny
 
 `data/simulated_bio3_data.csv` holds 50 simulated participants in the layout of the class's survey export. No data from the class is in this repository.
 
-The app writes its projects to a `projects/` folder next to `app.R`, and that folder is listed in `.gitignore`. Each project folder holds the data, a copy of the project's protocol file and, after an upgrade, the earlier versions. On a host that does not keep files between restarts, the projects are lost when the app restarts.
+The app writes its projects to a `projects/` folder next to `app.R`, and that folder is listed in `.gitignore`. Each project folder holds the data, the log of changes, a copy of the project's protocol file and, after an upgrade, the earlier versions. On a host that does not keep files between restarts, the projects are lost when the app restarts.
 
-Anyone who has a key can use it. The app has no accounts or passwords.
+Anyone who has a key can use it, and the creator of a project can revoke a submitter key. The app has no accounts or passwords.
 
 ## Tests
 
@@ -118,6 +126,8 @@ The commits after that fix these defects, one or a few in each commit, and the t
 That is version 1.0.0, tagged `v1.0.0`. Version 1.1.0 adds the protocol file and the check of each value against it, keeps the simulated cognitive scores and the example values of the upload template within the score's limit of 80, writes the files of a project whole, and adds tests for each of these.
 
 Version 2.0.0 makes the app a platform for any questionnaire. It adds the format of a protocol file with four types of question, a questionnaire for each project, the form, upload, summary and export built from that file, the download without identifiers, versions of a questionnaire with an upgrade that moves the data to the new version, and tests for each of these. One result changes for the BIOL 3 activity: a value that is not finite, such as `Inf`, is now refused where it was flagged.
+
+Version 2.1.0 adds the management of the data. Records can be edited, excluded, restored and deleted for good. The submitter keys are listed with their status and can be labeled, revoked, restored and added to. Each project keeps a log of these changes. This version also fixes three defects that every earlier version had. A submitter key was checked for an earlier record on the page only, so two pages opened with the same unused key could each save a record. This README said that a participant with a key could enter a record once, which was true of one page and not of two. The check is now made when the record is written. An uploaded file with one participant ID in two rows was stored with both rows, and it is now refused. The home page spoke of five sections where the form of the BIOL 3 activity has seven, and it now names the seven.
 
 ## Acknowledgement
 
