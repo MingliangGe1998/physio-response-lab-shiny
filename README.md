@@ -1,8 +1,8 @@
 # Questionnaire Data Collection and Analysis Platform
 
-A Shiny app for handing out a questionnaire, collecting the answers and managing the data. Anyone can make a project with a questionnaire of their own, give a key to each participant, take answers through a form or as a file, and look at the records, a summary and an export. Each value is checked against the questionnaire when it comes in. The creator of a project can edit or exclude a record and revoke a key, and the project keeps a log of these changes. The 2025 BIOL 3 activity at Dartmouth comes with the app as a built-in example, to use as it is or to adapt as a template.
+A Shiny app for handing out a questionnaire, collecting the answers and managing the data. Anyone can make a project with a questionnaire of their own, give a key to each participant, take answers through a form or as a file, and look at the records, a summary, charts and an export. Each value is checked against the questionnaire when it comes in. The creator of a project can edit or exclude a record and revoke a key, and the project keeps a log of these changes. The 2025 BIOL 3 activity at Dartmouth comes with the app as a built-in example, to use as it is or to adapt as a template.
 
-The app grew from a tool for that activity, and the repository keeps the tool's name. I built the tool in 2025 as a Research Data Analyst at Dartmouth, for the BIOL 3 class. That year 48 students answered in a Qualtrics survey, and I uploaded the export to the app for the analysis. Students could not yet submit through the app itself. Version 1 of this repository holds that tool, the tests written for it before release, and the fixes that followed. Version 2 makes it a platform for any questionnaire, and version 2.1 adds the management of the records and of the keys.
+The app grew from a tool for that activity, and the repository keeps the tool's name. I built the tool in 2025 as a Research Data Analyst at Dartmouth, for the BIOL 3 class. That year 48 students answered in a Qualtrics survey, and I uploaded the export to the app for the analysis. Students could not yet submit through the app itself. Version 1 of this repository holds that tool, the tests written for it before release, and the fixes that followed. Version 2 makes it a platform for any questionnaire, version 2.1 adds the management of the records and of the keys, and version 2.2 adds a chart for every number and every choice.
 
 ![Heart rate by section in the BIOL 3 example, with the test of each section against baseline](screenshots/analysis.png)
 
@@ -43,7 +43,11 @@ A submitter key saves one record. Several people can work in one project at the 
 
 A project stays on the version of its questionnaire that it was made with. Its creator can move it to a new version: the app shows first what would change, carries the answers over to the questions that stay, refuses the upgrade while the new version would refuse a stored answer, and keeps every earlier version and the answers to removed questions in the project folder.
 
-For the creator the app shows the records, a summary of the answers and an export. The summary has a table for the numbers, one for the choices and one for the text questions, and a chart of one question. The export comes in full or without identifiers. The copy without identifiers leaves out the answers to the questions marked as identifiers, gives each participant a number in place of the ID, and leaves out the time of each record. Its rows stay in the order in which the records were entered.
+For the creator the app shows the records, a summary of the answers, charts and an export. The summary has a table for the numbers, one for the choices and one for the text questions. The export comes in full or without identifiers. The copy without identifiers leaves out the answers to the questions marked as identifiers, gives each participant a number in place of the ID, and leaves out the time of each record. Its rows stay in the order in which the records were entered.
+
+The section Charts has one chart for every number and every choice, in a part for each section of the questionnaire. A choice gets a bar for each of its answers, the ones nobody gave included. A whole number whose range holds at most 21 values, such as a rating from 1 to 10, gets a bar for each value, and any other number gets a histogram. Under each chart the app says how many records answered the question, and for a number it adds how many answers are outside the usual range when there are any. A text question has no chart, and neither has a question marked as an identifier, because a bar for each value of an identifier would show the values; the section lists these questions after the charts. The first parts that hold up to twelve questions between them start open, and the first part always does. The others open at a click on their heading, and a chart is drawn when its part is open.
+
+![The first seven charts of the example on sleep and study, with made-up records](screenshots/charts.png)
 
 The creator manages the records in the table that lists them. A record can be edited in a dialog that shows the project's form, and it can be excluded and restored. An excluded record stays in the project and is left out of the summary, the analysis, the reports and the exports, while its ID stays taken and its key stays used. An excluded record can be deleted for good after its participant ID is typed. The number of a record is never given to another record.
 
@@ -67,7 +71,7 @@ A project of this activity keeps the screens made for it. The app shows how comp
 
 ![Individual report](screenshots/report.png)
 
-Both screenshots show the simulated data.
+The two screenshots of this example show the simulated data. The screenshot of the charts, further up, shows 40 made-up records of the example on sleep and study.
 
 ## Running it
 
@@ -128,6 +132,8 @@ That is version 1.0.0, tagged `v1.0.0`. Version 1.1.0 adds the protocol file and
 Version 2.0.0 makes the app a platform for any questionnaire. It adds the format of a protocol file with four types of question, a questionnaire for each project, the form, upload, summary and export built from that file, the download without identifiers, versions of a questionnaire with an upgrade that moves the data to the new version, and tests for each of these. One result changes for the BIOL 3 activity: a value that is not finite, such as `Inf`, is now refused where it was flagged.
 
 Version 2.1.0 adds the management of the data. Records can be edited, excluded, restored and deleted for good. The submitter keys are listed with their status and can be labeled, revoked, restored and added to. Each project keeps a log of these changes. This version also fixes three defects that every earlier version had. A submitter key was checked for an earlier record on the page only, so two pages opened with the same unused key could each save a record. This README said that a participant with a key could enter a record once, which was true of one page and not of two. The check is now made when the record is written. An uploaded file with one participant ID in two rows was stored with both rows, and it is now refused. The home page spoke of five sections where the form of the BIOL 3 activity has seven, and it now names the seven.
+
+Version 2.2.0 adds the section Charts, with a chart for every number and every choice of a questionnaire, and takes the chart of one question out of the summary. It also fixes four small defects. The page had no title. The dialog with the keys of a new project put a space before a colon. A project whose records were all excluded asked for an upload where it had nothing to show, and it now says that every record is excluded. The name of a download kept every sign of the name of the project, and a sign that Windows does not allow in the name of a file is now replaced by an underscore.
 
 ## Acknowledgement
 
