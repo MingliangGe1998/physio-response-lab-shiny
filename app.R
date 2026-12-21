@@ -1409,6 +1409,41 @@ custom_css <- "
     padding-bottom: 15px;
     margin-bottom: 25px;
   }
+
+  .chart-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(min(340px, 100%), 1fr));
+    gap: 20px;
+    margin-bottom: 20px;
+  }
+  
+  .chart-part-title,
+  .chart-part-title:hover,
+  .chart-part-title:focus {
+    color: inherit;
+    text-decoration: none;
+    cursor: pointer;
+  }
+  
+  .chart-part-title small {
+    color: var(--dartmouth-green);
+    margin-left: 8px;
+  }
+  
+  .chart-part-title.collapsed .chart-part-hide,
+  .chart-part-title:not(.collapsed) .chart-part-show {
+    display: none;
+  }
+
+  .chart-box h5 {
+    font-weight: bold;
+    margin-bottom: 5px;
+  }
+
+  .chart-note {
+    color: #666;
+    font-size: 13px;
+  }
   
   .key-display {
     background-color: #f0f0f0;
@@ -1853,6 +1888,161 @@ text_summary <- function(data, questionnaire) {
              stringsAsFactors = FALSE)
 }
 
+# A whole-number question gets one bar for each whole number when its values
+# span at most this many of them, and a histogram otherwise.
+chart_value_span <- 21
+
+# The section Charts has one part for each section of the questionnaire, and
+# a chart is drawn when its part is open. The first parts that hold this many
+# questions or fewer between them start open, and the first part always does.
+charts_open_at_start <- 12
+
+# Which parts start open. `sizes` is the number of charted questions in each
+# part, in the order of the file.
+parts_open_at_start <- function(sizes) {
+  seq_along(sizes) == 1 | cumsum(sizes) <= charts_open_at_start
+}
+
+# The questions of a questionnaire that get a chart: the numbers and the
+# choices that are not marked as identifiers.
+charted_questions <- function(questionnaire) {
+  questionnaire[questionnaire$field_type != "text" & !questionnaire$identifier, , drop = FALSE]
+}
+
+# The questions that get no chart, each with its reason. A bar for each value
+# of an identifier would show the values, so an identifier has no chart,
+# whatever its type.
+uncharted_questions <- function(questionnaire) {
+  rows <- questionnaire[questionnaire$field_type == "text" | questionnaire$identifier, , drop = FALSE]
+  data.frame(Element = rows$element, Question = rows$label,
+             Reason = ifelse(rows$identifier, "Marked as an identifier", "Text"),
+             stringsAsFactors = FALSE)
+}
+
+# A number as a chart writes it: without an exponent and without spaces.
+chart_number <- function(numbers) {
+  vapply(numbers, function(number) format(number, trim = TRUE, scientific = FALSE), "")
+}
+
+# What the chart of one question shows, worked out here so that the page only
+# draws it. `row` is one row of the questionnaire, a number or a choice.
+# `kind` is "choice", with a bar for each answer in the order of the file;
+# "values", with a bar for each whole number of the range; or "bins", a
+# histogram with the bins of hist(), where a bin holds the answers above its
+# lower bound and up to its upper bound, and the first bin its lower bound
+# too. `bars` gives each bar its label and its count, and for a histogram the
+# bounds of its bin. `answered` counts the records with an answer, `records`
+# all of them, and `outside` the answers of a number outside its usual range.
+question_chart <- function(data, row) {
+  element <- row$element
+  given <- if (element %in% names(data)) data[[element]] else rep(NA, nrow(data))
+
+  if (row$field_type == "choice") {
+    counts <- choice_summary(data, row)
+    text <- trimws(as.character(given))
+    # Two answers with one label are told apart by their codes.
+    twice <- counts$Answer %in% counts$Answer[duplicated(counts$Answer)]
+    return(list(
+      kind = "choice",
+      bars = data.frame(label = ifelse(twice, paste0(counts$Answer, " (", counts$Code, ")"), counts$Answer),
+                        count = counts$Count, stringsAsFactors = FALSE),
+      answered = sum(!is.na(text) & text != ""), records = nrow(data), outside = 0L
+    ))
+  }
+
+  numbers <- suppressWarnings(as.numeric(given))
+  answered <- numbers[is.finite(numbers)]
+  counts <- list(answered = length(answered), records = nrow(data),
+                 outside = sum(check_values(numbers, element, row) == "flag"))
+
+  # A whole number takes the refusing range when the file gives both limits,
+  # widened by any answer outside it, and the range of its answers otherwise.
+  if (row$field_type == "integer" && all(answered == round(answered))) {
+    low <- ceiling(row$refuse_below)
+    high <- floor(row$refuse_above)
+    if (is.na(low) || is.na(high)) {
+      low <- if (length(answered) > 0) min(answered) else NA
+      high <- if (length(answered) > 0) max(answered) else NA
+    } else {
+      low <- min(low, answered)
+      high <- max(high, answered)
+    }
+    if (!is.na(low) && !is.na(high) && high >= low && high - low + 1 <= chart_value_span) {
+      value <- seq(low, high)
+      return(c(list(
+        kind = "values",
+        bars = data.frame(label = chart_number(value),
+                          count = vapply(value, function(v) sum(answered == v), 0L),
+                          stringsAsFactors = FALSE)
+      ), counts))
+    }
+  }
+
+  if (length(answered) == 0) {
+    bars <- data.frame(label = character(), count = integer(), from = numeric(), to = numeric(),
+                       stringsAsFactors = FALSE)
+    return(c(list(kind = "bins", bars = bars), counts))
+  }
+  bins <- graphics::hist(answered, plot = FALSE)
+  from <- bins$breaks[-length(bins$breaks)]
+  to <- bins$breaks[-1]
+  c(list(
+    kind = "bins",
+    bars = data.frame(label = paste(chart_number(from), "to", chart_number(to)),
+                      count = as.integer(bins$counts), from = from, to = to, stringsAsFactors = FALSE)
+  ), counts)
+}
+
+# The line under a chart: how many records answered the question, and for a
+# number how many answers are outside its usual range, when there are any.
+chart_note <- function(chart) {
+  note <- paste("Answered by", chart$answered, "of", chart$records,
+                if (chart$records == 1) "record" else "records")
+  if (chart$outside > 0) {
+    note <- paste0(note, "; ", chart$outside, " outside the usual range")
+  }
+  note
+}
+
+# Draws the bars that question_chart() gives, and decides nothing itself. The
+# bars of a choice lie on their side, with the first answer at the top.
+draw_question_chart <- function(chart, row) {
+  bars <- chart$bars
+  count_axis <- c(list(title = "Participants", rangemode = "tozero"),
+                  if (max(bars$count, 0) <= 10) list(dtick = 1))
+  if (chart$kind == "choice") {
+    figure <- plot_ly(x = bars$count, y = factor(bars$label, levels = rev(bars$label)),
+                      type = "bar", orientation = "h",
+                      hovertemplate = "%{y}: %{x}<extra></extra>") %>%
+      layout(xaxis = count_axis, yaxis = list(title = "", automargin = TRUE))
+  } else {
+    answer_title <- if (row$unit != "") row$unit else "Answer"
+    if (chart$kind == "values") {
+      value <- as.numeric(bars$label)
+      figure <- plot_ly(x = value, y = bars$count, type = "bar",
+                        hovertemplate = "%{x}: %{y}<extra></extra>") %>%
+        layout(xaxis = c(list(title = answer_title), if (length(value) <= 12) list(dtick = 1)),
+               yaxis = count_axis)
+    } else {
+      # The width of a bar is set on the trace: plot_ly() takes `width` as
+      # the width of the whole chart.
+      figure <- plot_ly() %>%
+        add_trace(x = (bars$from + bars$to) / 2, y = bars$count, width = bars$to - bars$from,
+                  text = bars$label, textposition = "none", type = "bar",
+                  marker = list(line = list(color = "white", width = 1)),
+                  hovertemplate = "%{text}: %{y}<extra></extra>") %>%
+        layout(bargap = 0, xaxis = list(title = answer_title), yaxis = count_axis)
+    }
+  }
+  figure %>% layout(margin = list(t = 10)) %>% config(displaylogo = FALSE)
+}
+
+# The height of a chart on the page. A choice with many answers gets room for
+# each of its bars.
+chart_height <- function(chart) {
+  if (chart$kind == "choice") max(260, 30 * nrow(chart$bars) + 90) else 260
+}
+
 # The data of a project without what can identify a person, for sharing: the
 # answers to the questions marked as identifiers are left out, the
 # participant ID is replaced by a number in the order of the records, and the
@@ -2080,6 +2270,10 @@ server <- function(input, output, session) {
             div(class = "section-container",
                 h2(class = "section-header", icon("chart-bar"), " Summary"),
                 uiOutput("questionnaireSummary")
+            ),
+            div(class = "section-container",
+                h2(class = "section-header", icon("chart-area"), " Charts"),
+                uiOutput("chartsSection")
             ),
             div(class = "section-container",
                 h2(class = "section-header", icon("download"), " Export"),
@@ -3495,26 +3689,19 @@ server <- function(input, output, session) {
   })
   
   # The summary of any other questionnaire: a table for its numbers, one for
-  # its choices and one for its text questions, and a chart of one question.
+  # its choices and one for its text questions.
   output$questionnaireSummary <- renderUI({
     req(values$accessType == "creator")
     if (nrow(values$projectData) == 0) {
       return(p("No data to summarize yet. Please upload data first."))
     }
     questionnaire <- values$questionnaire
-    chartable <- questionnaire[questionnaire$field_type != "text", , drop = FALSE]
     has <- function(types) any(questionnaire$field_type %in% types)
     tagList(
       p(paste("Participants:", length(unique(values$projectData$id)))),
       if (has(c("integer", "number"))) tagList(h4("Numbers"), tableOutput("numberSummary")),
       if (has("choice")) tagList(h4("Choices"), tableOutput("choiceSummary")),
-      if (has("text")) tagList(h4("Text answers"), tableOutput("textSummary")),
-      if (nrow(chartable) > 0) tagList(
-        h4("Chart of one question"),
-        selectInput("summaryElement", "Question:",
-                    choices = stats::setNames(chartable$element, chartable$label)),
-        plotlyOutput("summaryPlot", height = "400px") %>% withSpinner()
-      )
+      if (has("text")) tagList(h4("Text answers"), tableOutput("textSummary"))
     )
   })
   
@@ -3524,22 +3711,70 @@ server <- function(input, output, session) {
                                       na = "")
   output$textSummary <- renderTable(text_summary(values$projectData, values$questionnaire))
   
-  # A histogram of a number, or a bar for each answer of a choice
-  output$summaryPlot <- renderPlotly({
-    req(input$summaryElement)
-    questionnaire <- values$questionnaire
-    row <- questionnaire[questionnaire$element == input$summaryElement, , drop = FALSE]
-    req(nrow(row) == 1, input$summaryElement %in% names(values$projectData))
-    if (row$field_type == "choice") {
-      counts <- choice_summary(values$projectData, row)
-      plot_ly(x = factor(counts$Answer, levels = counts$Answer), y = counts$Count, type = "bar") %>%
-        layout(title = row$label, xaxis = list(title = ""), yaxis = list(title = "Participants"))
-    } else {
-      values_given <- as.numeric(values$projectData[[row$element]])
-      x_title <- if (row$unit != "") row$unit else "Answer"
-      plot_ly(x = values_given[!is.na(values_given)], type = "histogram") %>%
-        layout(title = row$label, xaxis = list(title = x_title), yaxis = list(title = "Participants"))
+  # The charts of any other questionnaire: one for every number and every
+  # choice that is not marked as an identifier, in a part for each section of
+  # the form, and after them the questions that get no chart. A part opens
+  # and closes at a click on its heading, and the page draws a chart only
+  # while its part is open.
+  output$chartsSection <- renderUI({
+    req(values$accessType == "creator")
+    if (nrow(values$projectData) == 0) {
+      return(p("No data to chart yet. Please upload data first."))
     }
+    questionnaire <- values$questionnaire
+    charted <- charted_questions(questionnaire)
+    sections <- unique(charted$section)
+    open <- parts_open_at_start(vapply(sections, function(section) sum(charted$section == section), 0L))
+    tagList(
+      if (nrow(charted) == 0) p("No question of this questionnaire gets a chart."),
+      lapply(seq_along(sections), function(k) {
+        rows <- charted[charted$section == sections[k], , drop = FALSE]
+        part <- paste0("chartPart_", k)
+        div(class = "chart-part",
+            h4(tags$a(class = if (open[k]) "chart-part-title" else "chart-part-title collapsed",
+                      `data-toggle` = "collapse", href = paste0("#", part),
+                      `aria-expanded` = if (open[k]) "true" else "false",
+                      if (sections[k] != "") sections[k] else "Questions",
+                      tags$small(class = "chart-part-count",
+                                 paste0(nrow(rows), if (nrow(rows) == 1) " question" else " questions")),
+                      tags$small(class = "chart-part-show", "Show"),
+                      tags$small(class = "chart-part-hide", "Hide"))),
+            div(id = part, class = if (open[k]) "collapse in" else "collapse",
+                div(class = "chart-grid", lapply(seq_len(nrow(rows)), function(i) {
+                  chart <- question_chart(values$projectData, rows[i, , drop = FALSE])
+                  div(class = "chart-box",
+                      h5(rows$label[i]),
+                      if (chart$answered == 0) {
+                        p("No answers yet")
+                      } else {
+                        plotlyOutput(paste0("questionChart_", rows$element[i]),
+                                     height = paste0(chart_height(chart), "px"))
+                      },
+                      p(class = "chart-note", chart_note(chart)))
+                }))))
+      }),
+      if (nrow(questionnaire) > nrow(charted)) tagList(
+        h4("Questions without a chart"),
+        tableOutput("unchartedQuestions")
+      )
+    )
+  })
+
+  output$unchartedQuestions <- renderTable(uncharted_questions(values$questionnaire))
+
+  # One chart for each question of the open questionnaire that gets one. They
+  # are set again when the questionnaire changes, as after an upgrade.
+  observe({
+    questionnaire <- values$questionnaire
+    req(is.data.frame(questionnaire), !is_bio3(questionnaire))
+    charted <- charted_questions(questionnaire)
+    lapply(seq_len(nrow(charted)), function(i) {
+      row <- charted[i, , drop = FALSE]
+      output[[paste0("questionChart_", row$element)]] <- renderPlotly({
+        req(values$accessType == "creator")
+        draw_question_chart(question_chart(values$projectData, row), row)
+      })
+    })
   })
   
   # Heart rate preview

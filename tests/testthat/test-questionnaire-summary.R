@@ -63,7 +63,7 @@ test_that("a text question counts the answers that are not empty", {
   expect_equal(text$Answered, c(2L, 0L))
 })
 
-test_that("the summary section shows the tables and a chart of numbers and of choices", {
+test_that("the summary section shows the three tables, and no chart of one question", {
   local_workdir()
   key <- NULL
   shiny::testServer(app$server, {
@@ -77,19 +77,19 @@ test_that("the summary section shows the tables and a chart of numbers and of ch
     open_project(session, key)
     expect_true(grepl("questionnaireSummary", as.character(output$mainUI$html), fixed = TRUE))
     summary <- as.character(output$questionnaireSummary$html)
-    for (part in c("Participants: 4", "numberSummary", "choiceSummary", "textSummary", "summaryElement")) {
+    for (part in c("Participants: 4", "numberSummary", "choiceSummary", "textSummary")) {
       expect_true(grepl(part, summary, fixed = TRUE), info = part)
     }
     expect_true(grepl("Outside the Usual Range", output$numberSummary, fixed = TRUE))
     expect_true(grepl("Second year", output$choiceSummary, fixed = TRUE))
-    for (element in c("sleep_hours", "screen_before_bed", "focus", "study_hours")) {
-      session$setInputs(summaryElement = element)
-      expect_error(output$summaryPlot, NA, info = element)
-    }
+    # The section Charts shows a chart for every question, so the summary has
+    # none to choose.
+    expect_false(grepl("summaryElement", summary, fixed = TRUE))
+    expect_error(output$summaryPlot)
   })
 })
 
-test_that("a project of the 2025 activity has no such section, and text alone has no chart", {
+test_that("a project of the 2025 activity has no such section, and text alone has one table and no chart", {
   local_workdir()
   only_text <- withr::local_tempfile(fileext = ".csv")
   writeLines(c("element,section,field_type,label", "mood,,text,How do you feel?"), only_text)
@@ -108,7 +108,10 @@ test_that("a project of the 2025 activity has no such section, and text alone ha
     click(session, "saveManualData")
     summary <- as.character(output$questionnaireSummary$html)
     expect_true(grepl("textSummary", summary, fixed = TRUE))
-    expect_false(grepl("summaryElement", summary, fixed = TRUE))
     expect_false(grepl("numberSummary", summary, fixed = TRUE))
+    charts <- as.character(output$chartsSection$html)
+    expect_true(grepl("No question of this questionnaire gets a chart.", charts, fixed = TRUE))
+    expect_false(grepl("questionChart_", charts, fixed = TRUE))
+    expect_true(grepl("How do you feel?", output$unchartedQuestions, fixed = TRUE))
   })
 })
