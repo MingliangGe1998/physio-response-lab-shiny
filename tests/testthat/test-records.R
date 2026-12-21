@@ -429,3 +429,39 @@ test_that("the dialogs that edit a record and delete it for good put no space be
     expect_true(grepl("Record 1 has the participant ID p01.", dialog(), fixed = TRUE))
   })
 })
+
+test_that("where a project has nothing to show because every record is excluded, it says so", {
+  local_workdir()
+  excluded <- "Every record of this project is excluded. A record can be restored under Uploaded Data Management."
+  key <- sleep_project()
+  expect_true(app$add_records(key, sleep_records(ids = "s1", hours = 7.5, place = "Library", comments = NA))$added)
+  shiny::testServer(app$server, {
+    open_project(session, key)
+    session$setInputs(excludeRow = 1)
+    for (id in c("dataPreview", "questionnaireSummary", "chartsSection")) {
+      shown <- as.character(output[[id]]$html)
+      expect_true(grepl(excluded, shown, fixed = TRUE), info = id)
+      expect_false(grepl("Please upload data first", shown, fixed = TRUE), info = id)
+    }
+    session$setInputs(restoreRow = 1)
+    for (id in c("dataPreview", "questionnaireSummary", "chartsSection")) {
+      expect_false(grepl("excluded", as.character(output[[id]]$html), fixed = TRUE), info = id)
+    }
+  })
+  # A project of the 2025 activity, and a project that holds no record yet.
+  shiny::testServer(app$server, {
+    create_project(session)
+    for (id in c("dataPreview", "dataAnalysis")) {
+      shown <- as.character(output[[id]]$html)
+      expect_true(grepl("Please upload data first.", shown, fixed = TRUE), info = id)
+      expect_false(grepl("excluded", shown, fixed = TRUE), info = id)
+    }
+    enter_participant(session, "p01")
+    session$setInputs(excludeRow = 1)
+    for (id in c("dataPreview", "dataAnalysis")) {
+      shown <- as.character(output[[id]]$html)
+      expect_true(grepl(excluded, shown, fixed = TRUE), info = id)
+      expect_false(grepl("Please upload data first", shown, fixed = TRUE), info = id)
+    }
+  })
+})

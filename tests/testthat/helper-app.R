@@ -32,7 +32,7 @@ click <- function(session, id) {
   do.call(session$setInputs, stats::setNames(list(n), id))
 }
 
-create_project <- function(session, participants = 3) {
+create_project <- function(session, participants = 3, name = "Demo Class") {
   session$setInputs(
     creatorName = "Test Instructor",
     creatorEmail = "instructor@example.org",
@@ -40,7 +40,7 @@ create_project <- function(session, participants = 3) {
     expectedParticipants = as.character(participants),
     experimentStartDate = Sys.Date(),
     experimentEndDate = Sys.Date() + 7,
-    className = "Demo Class",
+    className = name,
     schoolLevel = "college",
     projectDescription = ""
   )

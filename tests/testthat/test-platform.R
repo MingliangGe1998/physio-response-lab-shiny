@@ -35,3 +35,8 @@ test_that("the home page names the seven sections of the BIOL 3 activity", {
     }
   })
 })
+
+test_that("the page has the name of the platform as its title", {
+  head <- as.character(htmltools::renderTags(app$ui)$head)
+  expect_true(grepl(paste0("<title>", app$platform_name, "</title>"), head, fixed = TRUE))
+})

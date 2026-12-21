@@ -24,6 +24,40 @@ test_that("the report file name holds only letters, digits, hyphens and undersco
   })
 })
 
+test_that("the name of a download holds no sign that the name of a file cannot have", {
+  expect_equal(app$file_name_part("Bio/3 Fall: a\\b? <x>|\"y\"*\tz"), "Bio_3 Fall_ a_b_ _x___y___z")
+  expect_equal(app$file_name_part("Clase de biolog\u00eda 3"), "Clase de biolog\u00eda 3")
+  expect_equal(app$file_name_part("Demo Class_2026-12.v2"), "Demo Class_2026-12.v2")
+
+  local_workdir()
+  today <- as.character(Sys.Date())
+  shiny::testServer(app$server, {
+    session$setInputs(questionnaireChoice = "sleep")
+    session$setInputs(
+      creatorName = "Test Instructor", creatorEmail = "instructor@example.org",
+      institution = "Example College", expectedParticipants = "2",
+      experimentStartDate = Sys.Date(), experimentEndDate = Sys.Date() + 7,
+      className = "Bio/3 Fall: a\\b?", schoolLevel = "college", projectDescription = ""
+    )
+    click(session, "confirmCreate")
+    expect_equal(basename(output$downloadKeys), paste0("Bio_3 Fall_ a_b__keys_", today, ".txt"))
+    click(session, "continueToWorkspace")
+    expect_equal(values$currentProject$name, "Bio/3 Fall: a\\b?")
+    expect_equal(basename(output$downloadAllData), paste0("Bio_3 Fall_ a_b__complete_dataset_", today, ".csv"))
+    expect_equal(basename(output$downloadDeidentifiedData),
+                 paste0("Bio_3 Fall_ a_b__without_identifiers_", today, ".csv"))
+    expect_equal(basename(output$downloadProjectProtocol), "Bio_3 Fall_ a_b__protocol.csv")
+    expect_equal(basename(output$downloadKeySheet), paste0("Bio_3 Fall_ a_b__keys_", today, ".csv"))
+    expect_equal(basename(output$downloadLog), paste0("Bio_3 Fall_ a_b__log_", today, ".csv"))
+  })
+  # A name without such a sign gives the file names it gave before.
+  shiny::testServer(app$server, {
+    create_project(session)
+    expect_equal(basename(output$downloadAllData), paste0("Demo Class_complete_dataset_", today, ".csv"))
+    expect_equal(basename(output$downloadProjectProtocol), "Demo Class_protocol.csv")
+  })
+})
+
 home_page <- function() {
   html <- NULL
   shiny::testServer(app$server, {

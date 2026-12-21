@@ -416,6 +416,13 @@ keep_protocol_columns <- function(df, questionnaire = protocol) {
   kept
 }
 
+# The name of a project as part of the name of a file to download. A sign
+# that Windows does not allow in the name of a file becomes an underscore, and
+# so does a control character. Letters of any language stay.
+file_name_part <- function(text) {
+  gsub("[/\\\\:*?\"<>|[:cntrl:]]", "_", text)
+}
+
 # Copies a file; used to store the protocol file of a project whole.
 copy_file <- function(from, to) {
   if (!file.copy(from, to, overwrite = TRUE)) {
@@ -1597,6 +1604,7 @@ custom_css <- "
 
 # Define UI
 ui <- fluidPage(
+  title = platform_name,
   useShinyjs(),
   
   tags$head(
@@ -2088,6 +2096,18 @@ server <- function(input, output, session) {
     upgradePlan = NULL  # What an upgrade to a new version would do
   )
 
+  # What a section says when it has no included record to show: `none_yet`
+  # when the project holds no record, and otherwise that every record is
+  # excluded and where one is restored.
+  no_records_text <- function(none_yet) {
+    if (nrow(values$allRecords) > 0) {
+      paste("Every record of this project is excluded.",
+            "A record can be restored under Uploaded Data Management.")
+    } else {
+      none_yet
+    }
+  }
+
   # Sets the records of the session from a table of every record: all of them
   # in values$allRecords, for the records table and for the check of a
   # submitter's key, and the included ones in values$projectData, for the
@@ -2554,7 +2574,7 @@ server <- function(input, output, session) {
           p("Each participant should use one unique key to submit their data."),
           lapply(1:length(submitter_keys), function(i) {
             div(class = "submitter-key-item",
-                span(paste("Participant", i, ":")),
+                span(paste0("Participant ", i, ":")),
                 span(style = "font-weight: bold;", submitter_keys[i])
             )
           })
@@ -2587,7 +2607,7 @@ server <- function(input, output, session) {
   
   # The protocol file of the open project
   output$downloadProjectProtocol <- downloadHandler(
-    filename = function() paste0(values$currentProject$name, "_protocol.csv"),
+    filename = function() paste0(file_name_part(values$currentProject$name), "_protocol.csv"),
     content = function(file) {
       stored <- file.path("projects", values$currentProject$creator_key, "protocol.csv")
       copy_file(if (file.exists(stored)) stored else builtin_questionnaires$bio3$path, file)
@@ -2598,7 +2618,7 @@ server <- function(input, output, session) {
   output$downloadKeys <- downloadHandler(
     filename = function() {
       req(values$tempKeys)
-      paste0(values$tempKeys$project_name, "_keys_", Sys.Date(), ".txt")
+      paste0(file_name_part(values$tempKeys$project_name), "_keys_", Sys.Date(), ".txt")
     },
     content = function(file) {
       req(values$tempKeys)
@@ -2797,7 +2817,7 @@ server <- function(input, output, session) {
     }
   })
   output$downloadVersionProtocol <- downloadHandler(
-    filename = function() paste0(values$currentProject$name, "_protocol_v", input$versionChoice, ".csv"),
+    filename = function() paste0(file_name_part(values$currentProject$name), "_protocol_v", input$versionChoice, ".csv"),
     content = function(file) {
       kept <- version_file(paste0("protocol_v", input$versionChoice, ".csv"))
       current <- file.path("projects", values$currentProject$creator_key, "protocol.csv")
@@ -2807,7 +2827,7 @@ server <- function(input, output, session) {
     }
   )
   output$downloadRemovedAnswers <- downloadHandler(
-    filename = function() paste0(values$currentProject$name, "_removed_v", input$versionChoice, ".csv"),
+    filename = function() paste0(file_name_part(values$currentProject$name), "_removed_v", input$versionChoice, ".csv"),
     content = function(file) {
       # The answers of the records that are included
       answers <- read.csv(version_file(paste0("removed_v", input$versionChoice, ".csv")),
@@ -3338,7 +3358,7 @@ server <- function(input, output, session) {
   output$keysTable <- DT::renderDataTable(keys_widget())
 
   output$downloadKeySheet <- downloadHandler(
-    filename = function() paste0(values$currentProject$name, "_keys_", Sys.Date(), ".csv"),
+    filename = function() paste0(file_name_part(values$currentProject$name), "_keys_", Sys.Date(), ".csv"),
     content = function(file) {
       write.csv(key_sheet(values$keys, values$allRecords), file, row.names = FALSE)
     }
@@ -3445,7 +3465,7 @@ server <- function(input, output, session) {
   })
 
   output$downloadLog <- downloadHandler(
-    filename = function() paste0(values$currentProject$name, "_log_", Sys.Date(), ".csv"),
+    filename = function() paste0(file_name_part(values$currentProject$name), "_log_", Sys.Date(), ".csv"),
     content = function(file) {
       write.csv(read_project_log(values$currentProject$creator_key), file, row.names = FALSE,
                 na = "")
@@ -3600,7 +3620,7 @@ server <- function(input, output, session) {
   # Full data preview for creators
   output$dataPreview <- renderUI({
     if(nrow(values$projectData) == 0) {
-      return(p("No data to preview yet. Please upload data first."))
+      return(p(no_records_text("No data to preview yet. Please upload data first.")))
     }
     
     if (!is_bio3(values$questionnaire)) {
@@ -3693,7 +3713,7 @@ server <- function(input, output, session) {
   output$questionnaireSummary <- renderUI({
     req(values$accessType == "creator")
     if (nrow(values$projectData) == 0) {
-      return(p("No data to summarize yet. Please upload data first."))
+      return(p(no_records_text("No data to summarize yet. Please upload data first.")))
     }
     questionnaire <- values$questionnaire
     has <- function(types) any(questionnaire$field_type %in% types)
@@ -3719,7 +3739,7 @@ server <- function(input, output, session) {
   output$chartsSection <- renderUI({
     req(values$accessType == "creator")
     if (nrow(values$projectData) == 0) {
-      return(p("No data to chart yet. Please upload data first."))
+      return(p(no_records_text("No data to chart yet. Please upload data first.")))
     }
     questionnaire <- values$questionnaire
     charted <- charted_questions(questionnaire)
@@ -3858,7 +3878,7 @@ server <- function(input, output, session) {
     }
     
     if(nrow(values$projectData) == 0) {
-      return(p("No data to analyze yet. Please upload data first."))
+      return(p(no_records_text("No data to analyze yet. Please upload data first.")))
     }
     
     tagList(
@@ -4043,7 +4063,7 @@ server <- function(input, output, session) {
   # Download all data
   output$downloadAllData <- downloadHandler(
     filename = function() {
-      paste0(values$currentProject$name, "_complete_dataset_", Sys.Date(), ".csv")
+      paste0(file_name_part(values$currentProject$name), "_complete_dataset_", Sys.Date(), ".csv")
     },
     content = function(file) {
       # Export complete dataset
@@ -4057,7 +4077,7 @@ server <- function(input, output, session) {
   # Download the data without what can identify a person
   output$downloadDeidentifiedData <- downloadHandler(
     filename = function() {
-      paste0(values$currentProject$name, "_without_identifiers_", Sys.Date(), ".csv")
+      paste0(file_name_part(values$currentProject$name), "_without_identifiers_", Sys.Date(), ".csv")
     },
     content = function(file) {
       write.csv(deidentified_data(values$projectData, values$questionnaire), file, row.names = FALSE)

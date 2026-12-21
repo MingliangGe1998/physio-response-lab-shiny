@@ -208,3 +208,22 @@ test_that("a project of the 2025 activity can move to a changed copy of its file
     expect_true(grepl("questionnaireSummary", as.character(output$mainUI$html), fixed = TRUE))
   })
 })
+
+test_that("the downloads of an earlier version have names that a file can have", {
+  local_workdir()
+  new_path <- second_version()
+  shiny::testServer(app$server, {
+    session$setInputs(questionnaireChoice = "sleep")
+    create_project(session, name = "Sleep/Study: 2026")
+    key <- values$currentProject$creator_key
+    app$add_records(key, records()[, -1])
+    session$setInputs(upgradeFile = data.frame(name = "v2.csv", size = file.size(new_path),
+                                               type = "text/csv", datapath = new_path,
+                                               stringsAsFactors = FALSE))
+    click(session, "previewUpgrade")
+    click(session, "confirmUpgrade")
+    session$setInputs(versionChoice = "1")
+    expect_equal(basename(output$downloadVersionProtocol), "Sleep_Study_ 2026_protocol_v1.csv")
+    expect_equal(basename(output$downloadRemovedAnswers), "Sleep_Study_ 2026_removed_v1.csv")
+  })
+})
