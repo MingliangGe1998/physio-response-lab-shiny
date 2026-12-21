@@ -2144,11 +2144,14 @@ server <- function(input, output, session) {
                A project holds one questionnaire, chosen when the project is made: the BIOL 3
                activity of 2025, a short example on sleep and study, or a protocol file of your
                own, one row for each question. The project gives one key to its creator and one
-               to each participant. Answers come in through a form or as a file, each value is
-               checked against the questionnaire, and the creator can see the records, a summary
-               and the export, in full or without identifiers. A project keeps the version of
-               its questionnaire that it was made with, and its creator can move it to a new
-               version with its data."),
+               to each participant. Answers come in through a form or as a file, and each value
+               is checked against the questionnaire. The creator can see the records, a summary
+               of the answers with a chart for every number and every choice, and the export,
+               in full or without identifiers. A project of the BIOL 3 activity shows its own
+               analysis and reports in place of the summary and the charts. The creator can also
+               edit or exclude a record and revoke a key, and the project keeps a log of these
+               changes. A project keeps the version of its questionnaire that it was made with,
+               and its creator can move it to a new version with its data."),
             h3("The Example: the BIOL 3 Activity", style = "color: #00693e; margin: 25px 0 20px;"),
             p("This activity facilitates data collection for understanding physiological responses to different stimuli.
                The form has seven sections: Pre-Quiz, Post-Quiz, and the five sections of the experimental
@@ -3547,7 +3550,8 @@ server <- function(input, output, session) {
         return()
       }
       
-      showNotification(paste("Successfully uploaded", nrow(df), "records."), type = "message")
+      showNotification(paste("Successfully uploaded", nrow(df),
+                             if (nrow(df) == 1) "record." else "records."), type = "message")
       
       # Reset file input
       shinyjs::reset("uploadFile")

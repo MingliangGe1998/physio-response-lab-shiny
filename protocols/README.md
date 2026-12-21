@@ -30,14 +30,20 @@ A project whose file holds the same as `bio3-2025.csv` has the screens made
 for that activity: the form with the heart rate, the analysis and the reports.
 Any other questionnaire, a changed copy of that file among them, gets screens
 built from its file: a form with one box for each section, an upload with a
-template of its columns, a table of the records, a summary of the answers, and
-the export of the data and of the protocol file.
+template of its columns, a table of the records, a summary of the answers, a
+chart for every number and every choice, and the export of the data and of the
+protocol file.
 
 The summary has a table for the numbers (how many answered, the mean, standard
 deviation, minimum, median and maximum, and how many answers are outside the
 usual range), a table for the choices (how many gave each answer, and their
-share of those who answered), a table for the text questions (how many
-answered), and a chart of one question that the creator picks.
+share of those who answered), and a table for the text questions (how many
+answered).
+
+The section Charts has one chart for every number and every choice: a bar for
+each answer of a choice, a bar for each value of a whole number whose range
+holds at most 21 values, and a histogram for any other number. A text element
+has no chart, and neither has an element marked `y` in `identifier`.
 
 ## Versions of a questionnaire
 
@@ -49,7 +55,8 @@ questions that stay are carried over and converted to their new type, a new
 question is empty in every record, and the answers to a removed question are
 kept in a file of the version being left. Every stored answer is checked
 against the new version, and the upgrade is not made while the new version
-refuses one of them. The summary and the export follow the new version.
+refuses one of them. The summary, the charts and the export follow the new
+version.
 
 The project folder keeps the protocol file of each version in `versions/`,
 and its history records when each version began, how many records the
@@ -82,7 +89,7 @@ not matter.
 | `display` | no | How the form asks it. See the table of types below. Empty means the first way listed for the type. |
 | `choices` | for a choice | The answers of a choice, written as `1, Yes \| 0, No`: a code, a comma and a label for each answer, with a bar between answers. Each code is used once. Only a choice has choices. |
 | `unit` | no | The unit of a number, such as `hours`. |
-| `identifier` | no | `y` for an element whose answers can identify a person, such as a name, otherwise empty. The download without identifiers leaves these answers out. |
+| `identifier` | no | `y` for an element whose answers can identify a person, such as a name, otherwise empty. The download without identifiers leaves these answers out, and the section Charts draws no chart for them. |
 | `refuse_below`, `refuse_above` | no | The range a number must be in. A value outside it is refused. |
 | `flag_below`, `flag_above` | no | The usual range of a number. A value outside it is kept and flagged for the person who manages the data to look at. |
 | `position` | no | The order of the elements, 1 for the first. Each number from 1 to the number of elements is used once. Empty in every row means the order of the rows. |

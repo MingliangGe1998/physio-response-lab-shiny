@@ -145,6 +145,25 @@ test_that("an upload with two rows of one ID stores nothing, and the creator is 
   })
 })
 
+test_that("the message of an upload counts one record as one record", {
+  local_workdir()
+  notes <- keep_notifications()
+  rows <- read.csv(demo_file, check.names = FALSE, colClasses = "character")
+  one_file <- file.path(getwd(), "one_record.csv")
+  two_file <- file.path(getwd(), "two_records.csv")
+  write.csv(rows[1, ], one_file, row.names = FALSE)
+  write.csv(rows[2:3, ], two_file, row.names = FALSE)
+
+  shiny::testServer(app$server, {
+    create_project(session)
+    upload_file(session, one_file)
+    expect_equal(tail(notes(), 1), "Successfully uploaded 1 record.")
+    upload_file(session, two_file)
+    expect_equal(tail(notes(), 1), "Successfully uploaded 2 records.")
+    expect_equal(nrow(values$projectData), 3)
+  })
+})
+
 test_that("extra header rows from a survey export are dropped on upload", {
   local_workdir()
   demo <- read.csv(demo_file, check.names = FALSE, colClasses = "character")

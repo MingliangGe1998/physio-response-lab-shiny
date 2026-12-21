@@ -36,6 +36,20 @@ test_that("the home page names the seven sections of the BIOL 3 activity", {
   })
 })
 
+test_that("the home page says what the creator of a project can see and do", {
+  shiny::testServer(app$server, {
+    home <- gsub("\\s+", " ", gsub("<[^>]+>", "", as.character(output$mainUI$html)))
+    for (part in c(
+      "a summary of the answers with a chart for every number and every choice, and the export, in full or without identifiers.",
+      "A project of the BIOL 3 activity shows its own analysis and reports in place of the summary and the charts.",
+      "The creator can also edit or exclude a record and revoke a key, and the project keeps a log of these changes."
+    )) {
+      expect_true(grepl(part, home, fixed = TRUE), info = part)
+    }
+    expect_false(grepl("a summary and the export", home, fixed = TRUE))
+  })
+})
+
 test_that("the page has the name of the platform as its title", {
   head <- as.character(htmltools::renderTags(app$ui)$head)
   expect_true(grepl(paste0("<title>", app$platform_name, "</title>"), head, fixed = TRUE))

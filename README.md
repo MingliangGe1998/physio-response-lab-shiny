@@ -49,7 +49,7 @@ The section Charts has one chart for every number and every choice, in a part fo
 
 ![The first seven charts of the example on sleep and study, with made-up records](screenshots/charts.png)
 
-The creator manages the records in the table that lists them. A record can be edited in a dialog that shows the project's form, and it can be excluded and restored. An excluded record stays in the project and is left out of the summary, the analysis, the reports and the exports, while its ID stays taken and its key stays used. An excluded record can be deleted for good after its participant ID is typed. The number of a record is never given to another record.
+The creator manages the records in the table that lists them. A record can be edited in a dialog that shows the project's form, and it can be excluded and restored. An excluded record stays in the project and is left out of the summary, the charts, the analysis, the reports and the exports, while its ID stays taken and its key stays used. An excluded record can be deleted for good after its participant ID is typed. The number of a record is never given to another record.
 
 The creator manages the submitter keys in a list. Each key has its number, a label, the record entered with it and a status: unused, used or revoked. A revoked key opens nothing, and it can be restored. A label notes who received a key. It can hold a name, so it is shown in the list and on the key sheet and nowhere else, and it is emptied when the record entered with the key is deleted for good. The creator can add keys and download the key sheet as a CSV file at any time.
 
@@ -90,7 +90,7 @@ shiny::runApp("path/to/physio-response-lab-shiny")
 
 To try it, create a project with the BIOL 3 activity, choose File Upload, and upload `data/simulated_bio3_data.csv`. To try a questionnaire of your own, download the example or the blank file in the dialog that creates a project, fill it in, and upload it in the same dialog.
 
-It was tested with R 4.5.0 and Shiny 1.11.1 on macOS, and with R 4.3.3 and Shiny 1.8.0 on Linux.
+It was tested with R 4.5.0, Shiny 1.11.1 and plotly 4.11.0 on macOS, and with R 4.3.3, Shiny 1.8.0 and plotly 4.10.4 on Linux.
 
 ## Data
 
