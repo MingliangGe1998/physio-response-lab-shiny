@@ -68,13 +68,124 @@ parse_choices <- function(text) {
   )
 }
 
+# Reads a CSV file as text: a table with a column for each name in its first
+# row. A value in `na` that stands without quotation marks becomes NA, as R
+# writes a missing value; one within them is an answer. It stops, and names
+# the row, where a value has no column or a quotation mark is out of place.
+# read.csv() goes on there: it moves the answers to other columns, makes a
+# new record of them, or takes the rows that follow into one answer. A row is
+# counted as a spreadsheet shows it, with the names of the columns in row 1.
+# It also stops at a file that is not UTF-8, because a wrong guess of the
+# encoding would change a letter without a sign.
+read_csv_text <- function(path, na = character()) {
+  bytes <- readBin(path, "raw", file.size(path))
+  if (any(bytes == as.raw(0)) || !validUTF8(rawToChar(bytes))) {
+    stop("the file is not saved as UTF-8; in Excel, save it as \"CSV UTF-8 (Comma delimited)\"",
+         call. = FALSE)
+  }
+  # Excel starts such a file with a byte order mark, which is not a part of it.
+  if (identical(head(bytes, 3), as.raw(c(0xef, 0xbb, 0xbf)))) bytes <- bytes[-(1:3)]
+  text <- paste0(gsub("\r\n?", "\n", rawToChar(bytes), useBytes = TRUE), "\n")
+
+  # A comma or a line end closes a value when the quotation marks before it
+  # come in pairs.
+  bytes <- charToRaw(text)
+  outside <- cumsum(bytes == charToRaw("\"")) %% 2 == 0
+  ends <- which(outside & (bytes == charToRaw(",") | bytes == charToRaw("\n")))
+  line_end <- bytes[ends] == charToRaw("\n")
+  row <- cumsum(c(1, line_end))
+  left_open <- length(ends) == 0 || ends[length(ends)] < length(bytes)
+  Encoding(text) <- "bytes"
+  value <- substring(text, c(1, ends[-length(ends)] + 1)[seq_along(ends)], ends - 1)
+  Encoding(value) <- "UTF-8"
+
+  # A value with a quotation mark in it stands between two of them, and one
+  # that belongs to the value is written twice.
+  quoted <- grepl("\"", value, fixed = TRUE)
+  whole <- grepl("^[ \t]*\"(?:[^\"]++|\"\")*+\"[ \t]*$", value, perl = TRUE)
+  misplaced <- c(row[seq_along(value)][quoted & !whole], if (left_open) row[length(row)])
+  if (length(misplaced) > 0) {
+    stop("row ", misplaced[1], " has a quotation mark that is not closed or is inside a value; ",
+         "a value that holds one is put in quotation marks, with each one inside it written twice",
+         call. = FALSE)
+  }
+  value[quoted] <- gsub("\"\"", "\"", sub("(?s)^[ \t]*\"(.*)\"[ \t]*$", "\\1", value[quoted], perl = TRUE), fixed = TRUE)
+  value[!quoted & value %in% na] <- NA
+
+  values <- split(value, row[seq_along(value)])
+  blank <- vapply(values, function(x) length(x) == 1 && (is.na(x) || trimws(x) == ""), NA)
+  values <- values[!blank]
+  if (length(values) == 0) {
+    stop("the file is empty", call. = FALSE)
+  }
+  names <- values[[1]]
+  names[is.na(names)] <- ""
+  records <- values[-1]
+  for (i in seq_along(records)) {
+    past <- records[[i]][-seq_along(names)]
+    if (any(!is.na(past) & trimws(past) != "")) {
+      stop("row ", names(records)[i], " has a value past the last column; a value that holds a ",
+           "comma is put in quotation marks", call. = FALSE)
+    }
+  }
+  # A row that ends early is empty in the columns after its end.
+  columns <- lapply(seq_along(names), function(k) {
+    given <- vapply(records, `[`, "", k, USE.NAMES = FALSE)
+    given[lengths(records) < k] <- ""
+    given
+  })
+  if (length(records) == 0) columns <- rep(list(character()), length(names))
+  stats::setNames(as.data.frame(columns, stringsAsFactors = FALSE,
+                                col.names = paste0("V", seq_along(names))), names)
+}
+
+# Numbers as text, with their digits: 100000 and not 1e+05.
+number_text <- function(x) {
+  text <- vapply(x, format, "", digits = 15, scientific = FALSE, trim = TRUE)
+  text[is.na(x)] <- NA
+  unname(text)
+}
+
+# Reads the first sheet of an Excel file as text, each cell by itself.
+# read_excel() gives a whole column one type, guessed from its first 1000
+# rows, and that type loses a text further down and turns a time into a part
+# of a day. An empty cell is NA.
+read_excel_text <- function(path) {
+  cell_text <- function(cell) {
+    if (length(cell) != 1 || is.na(cell)) {
+      NA_character_
+    } else if (inherits(cell, "POSIXct")) {
+      # A cell with a time and no date has the first day of Excel's calendar.
+      day <- if (format(cell, "%Y") != "1899") format(cell, "%Y-%m-%d")
+      time <- sub(":00$", "", format(cell, "%H:%M:%S"))
+      paste(c(day, if (is.null(day) || time != "00:00") time), collapse = " ")
+    } else if (is.numeric(cell)) {
+      number_text(cell)
+    } else {
+      as.character(cell)
+    }
+  }
+  cells <- read_excel(path, col_types = "list", .name_repair = "minimal")
+  columns <- lapply(cells, function(column) vapply(column, cell_text, ""))
+  stats::setNames(as.data.frame(columns, stringsAsFactors = FALSE,
+                                col.names = paste0("V", seq_along(columns))), names(cells))
+}
+
 # Reads a protocol file and checks it. Every column is read as text first and
 # then converted by its meaning, so an empty column stays empty text. Stops
 # with one message that names up to ten problems and the element each is in.
 # Returns the elements in the order of `position`, with the limits as numbers.
-read_protocol <- function(path) {
-  raw <- utils::read.csv(path, colClasses = "character", na.strings = character(),
-                         check.names = FALSE, fileEncoding = "UTF-8-BOM")
+# `stored` is for the copy that a project keeps: a project made before
+# version 2.2.1 can hold a file that read_csv_text() refuses, and it is read
+# as it was when the project was made, so that the project still opens.
+read_protocol <- function(path, stored = FALSE) {
+  raw <- tryCatch(read_csv_text(path), error = function(e) {
+    if (stored) {
+      return(utils::read.csv(path, colClasses = "character", na.strings = character(),
+                             check.names = FALSE, fileEncoding = "UTF-8-BOM"))
+    }
+    stop("The protocol file cannot be used: ", conditionMessage(e), ".", call. = FALSE)
+  })
   names(raw) <- trimws(names(raw))
   # A spreadsheet can save rows that hold only commas; they are not elements.
   if (nrow(raw) > 0) raw <- raw[rowSums(trimws(as.matrix(raw)) != "") > 0, , drop = FALSE]
@@ -153,6 +264,9 @@ read_protocol <- function(path) {
         if (any(choices$label == "")) say("a choice has no label after its comma")
         twice <- unique(choices$code[duplicated(choices$code) & choices$code != ""])
         if (length(twice) > 0) say(paste0("the code ", paste(twice, collapse = ", "), " is given twice"))
+        if (!stored && "NA" %in% choices$code) {
+          say("NA cannot be a code, because it stands for a missing answer in a file")
+        }
       }
     } else if (row$choices != "") {
       say("only a choice has choices")
@@ -307,17 +421,22 @@ generate_project_key <- function() {
 }
 
 # Function to clean column names; netid becomes id
-clean_column_names <- function(names) {
+clean_column_names <- function(names, questionnaire = protocol) {
   names <- trimws(names)
   names <- gsub("[^a-zA-Z0-9_]", "", names)
   names <- tolower(names)
-  # Convert netid to id for consistency
-  names <- gsub("^netid$", "id", names)
+  # Convert netid to id for consistency, unless netid is a question itself
+  if (!"netid" %in% questionnaire$element) {
+    names <- gsub("^netid$", "id", names)
+  }
   return(names)
 }
 
-# Function to detect and remove header rows
-detect_header_rows <- function(df) {
+# Finds the extra header rows of a survey export, which come before the first
+# record. A record is a row with a number where a number is asked for or with a
+# code of a choice, so an answer that uses the words of a header does not make
+# a header of its row.
+detect_header_rows <- function(df, questionnaire = protocol) {
   header_patterns <- c(
     "Start Date", "StartDate", "start date",
     "ImportId", "QID", "\\{.*\\}",
@@ -325,10 +444,16 @@ detect_header_rows <- function(df) {
     "Please enter", "Rate your"
   )
   
-  n_check <- min(10, nrow(df))
+  is_record <- rep(FALSE, nrow(df))
+  for (element in intersect(questionnaire$element[questionnaire$field_type != "text"], names(df))) {
+    outcome <- check_values(df[[element]], element, questionnaire)
+    number <- is_numeric_type(questionnaire$field_type[questionnaire$element == element])
+    is_record <- is_record | (if (number) outcome != "missing" else outcome %in% c("ok", "flag"))
+  }
+  n_check <- min(10, which(is_record)[1] - 1, nrow(df), na.rm = TRUE)
   header_rows <- c()
   
-  for (i in 1:n_check) {
+  for (i in seq_len(n_check)) {
     row_values <- as.character(unlist(df[i, ]))
     if (any(grepl(paste(header_patterns, collapse = "|"), row_values, ignore.case = TRUE))) {
       header_rows <- c(header_rows, i)
@@ -416,6 +541,21 @@ keep_protocol_columns <- function(df, questionnaire = protocol) {
   kept
 }
 
+# Empties the cells of an uploaded table that stand for a missing choice or
+# ID: `NA` and `N/A`, unless the question has a choice with that code. A text
+# keeps them, as it does in the form, and refused_message() and
+# safe_numeric_conversion() know the ones of a number.
+empty_missing_cells <- function(df, questionnaire) {
+  choices <- questionnaire$element[questionnaire$field_type == "choice"]
+  for (name in intersect(c("id", choices), names(df))) {
+    codes <- if (name != "id") parse_choices(questionnaire$choices[questionnaire$element == name])$code
+    cells <- trimws(df[[name]])
+    cells[cells %in% setdiff(c("", "NA", "N/A"), codes)] <- NA
+    df[[name]] <- cells
+  }
+  df
+}
+
 # The name of a project as part of the name of a file to download. A sign
 # that Windows does not allow in the name of a file becomes an underscore, and
 # so does a control character. Letters of any language stay.
@@ -435,7 +575,7 @@ copy_file <- function(from, to) {
 # is a project of the 2025 activity.
 read_project_questionnaire <- function(creator_key) {
   path <- file.path("projects", creator_key, "protocol.csv")
-  if (file.exists(path)) read_protocol(path) else protocol
+  if (file.exists(path)) read_protocol(path, stored = TRUE) else protocol
 }
 
 # Row numbers for `n` new records. They continue from the highest number in
@@ -1020,12 +1160,13 @@ set_record_status <- function(creator_key, row_id, status) {
 
 # Removes the rows with the ID `id` from each file of answers that an upgrade
 # removed, `versions/removed_v<n>.csv`. Those files hold the ID and no row
-# number.
+# number. They are read as text, so that the answers of the other records are
+# written back as they were, a code such as 01 among them.
 forget_removed_answers <- function(creator_key, id) {
   files <- list.files(file.path("projects", creator_key, "versions"),
                       pattern = "^removed_v[0-9]+[.]csv$", full.names = TRUE)
   for (file in files) {
-    answers <- read.csv(file, colClasses = c(id = "character"), stringsAsFactors = FALSE)
+    answers <- read_csv_text(file, na = "NA")
     if (any(answers$id == id)) {
       write_whole(answers[answers$id != id, , drop = FALSE], file, write.csv, row.names = FALSE)
     }
@@ -2833,8 +2974,7 @@ server <- function(input, output, session) {
     filename = function() paste0(file_name_part(values$currentProject$name), "_removed_v", input$versionChoice, ".csv"),
     content = function(file) {
       # The answers of the records that are included
-      answers <- read.csv(version_file(paste0("removed_v", input$versionChoice, ".csv")),
-                          colClasses = c(id = "character"), stringsAsFactors = FALSE)
+      answers <- read_csv_text(version_file(paste0("removed_v", input$versionChoice, ".csv")), na = "NA")
       write.csv(answers[answers$id %in% values$projectData$id, , drop = FALSE], file,
                 row.names = FALSE)
     }
@@ -3487,29 +3627,32 @@ server <- function(input, output, session) {
     tryCatch({
       ext <- tools::file_ext(input$uploadFile$datapath)
       
+      # Read as text, so that a code such as 01 stays as it was written
       if(ext == "csv") {
-        # Read as text, so that a code such as 01 stays as it was written
-        df <- read.csv(input$uploadFile$datapath, stringsAsFactors = FALSE, 
-                       na.strings = c("", "NA", "N/A", " "), colClasses = "character")
+        df <- read_csv_text(input$uploadFile$datapath, na = "NA")
       } else if(ext %in% c("xlsx", "xls")) {
-        df <- read_excel(input$uploadFile$datapath, na = c("", "NA", "N/A", " "))
+        df <- read_excel_text(input$uploadFile$datapath)
       } else {
         stop("Unsupported file format")
       }
       
       # Clean column names (netid becomes id)
-      names(df) <- clean_column_names(names(df))
+      names(df) <- clean_column_names(names(df), values$questionnaire)
+      df <- empty_missing_cells(df, values$questionnaire)
       
       # Detect and remove header rows
-      header_rows <- detect_header_rows(df)
+      header_rows <- detect_header_rows(df, values$questionnaire)
       if (length(header_rows) > 0) {
         df <- df[-header_rows, ]
       }
       
       # Remove empty rows
-      empty_rows <- which(apply(df, 1, function(x) all(is.na(x) | x == "")))
+      empty_rows <- which(apply(df, 1, function(x) all(is.na(x) | trimws(x) == "")))
       if (length(empty_rows) > 0) {
         df <- df[-empty_rows, ]
+      }
+      if (nrow(df) == 0) {
+        stop("the file holds no record")
       }
       
       # Validate data
@@ -3522,9 +3665,6 @@ server <- function(input, output, session) {
       
       # Keep the ID and the columns of the questionnaire
       df <- keep_protocol_columns(df, values$questionnaire)
-      
-      # Remove invalid rows
-      df <- df[!is.na(df$id) & df$id != "" & !grepl("\\{|\\}|Import|QID", df$id), ]
       
       refused <- refused_message(df, upload = TRUE, questionnaire = values$questionnaire)
       if (!is.null(refused)) {

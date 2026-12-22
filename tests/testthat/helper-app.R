@@ -78,6 +78,70 @@ upload_file <- function(session, path) {
   ))
 }
 
+# Writes a small Excel file: one sheet whose rows are given as lists of
+# cells. A text becomes a text cell and a number a number cell. A number
+# wrapped in time_cell() or date_cell() gets that format, as Excel gives one
+# to a cell where 7:30 or a date was typed. The program zip packs the file.
+time_cell <- function(hours) structure(hours / 24, style = 1)
+date_cell <- function(date) structure(as.numeric(as.Date(date)) + 25569, style = 2)
+
+write_xlsx <- function(path, rows) {
+  cell_xml <- function(cell, row, column) {
+    where <- paste0(LETTERS[column], row)
+    if (is.na(cell)) return("")
+    if (is.character(cell)) {
+      return(sprintf('<c r="%s" t="inlineStr"><is><t>%s</t></is></c>', where, cell))
+    }
+    style <- attr(cell, "style")
+    sprintf('<c r="%s" s="%d"><v>%s</v></c>', where, if (is.null(style)) 0L else as.integer(style),
+            format(as.numeric(cell), digits = 17, scientific = FALSE))
+  }
+  row_xml <- vapply(seq_along(rows), function(r) {
+    cells <- vapply(seq_along(rows[[r]]), function(k) cell_xml(rows[[r]][[k]], r, k), "")
+    paste0('<row r="', r, '">', paste(cells, collapse = ""), "</row>")
+  }, "")
+  main <- "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+  office <- "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+  package <- "http://schemas.openxmlformats.org/package/2006"
+  parts <- c(
+    "[Content_Types].xml" = paste0(
+      '<Types xmlns="', package, '/content-types">',
+      '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>',
+      '<Default Extension="xml" ContentType="application/xml"/>',
+      '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>',
+      '<Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>',
+      '<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/></Types>'),
+    "_rels/.rels" = paste0(
+      '<Relationships xmlns="', package, '/relationships"><Relationship Id="rId1" Type="', office,
+      '/officeDocument" Target="xl/workbook.xml"/></Relationships>'),
+    "xl/workbook.xml" = paste0(
+      '<workbook xmlns="', main, '" xmlns:r="', office,
+      '"><sheets><sheet name="Answers" sheetId="1" r:id="rId1"/></sheets></workbook>'),
+    "xl/_rels/workbook.xml.rels" = paste0(
+      '<Relationships xmlns="', package, '/relationships"><Relationship Id="rId1" Type="', office,
+      '/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="', office,
+      '/styles" Target="styles.xml"/></Relationships>'),
+    # Number formats of Excel: 0 is plain, 20 is a time, 14 is a date.
+    "xl/styles.xml" = paste0(
+      '<styleSheet xmlns="', main, '"><fonts count="1"><font/></fonts><fills count="1"><fill/></fills>',
+      '<borders count="1"><border/></borders><cellStyleXfs count="1"><xf/></cellStyleXfs><cellXfs count="3">',
+      '<xf numFmtId="0"/><xf numFmtId="20" applyNumberFormat="1"/><xf numFmtId="14" applyNumberFormat="1"/>',
+      '</cellXfs></styleSheet>'),
+    "xl/worksheets/sheet1.xml" = paste0(
+      '<worksheet xmlns="', main, '"><sheetData>', paste(row_xml, collapse = ""), "</sheetData></worksheet>")
+  )
+  folder <- withr::local_tempdir()
+  for (name in names(parts)) {
+    file <- file.path(folder, name)
+    dir.create(dirname(file), recursive = TRUE, showWarnings = FALSE)
+    writeLines(paste0('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>', parts[[name]]), file,
+               useBytes = TRUE)
+  }
+  path <- normalizePath(path, mustWork = FALSE)
+  withr::with_dir(folder, utils::zip(path, names(parts), flags = "-q -X", zip = Sys.which("zip")))
+  invisible(path)
+}
+
 # The number of records a project holds in storage now. It asks the app's own
 # storage function, so it does not count what a session holds in memory.
 rows_on_disk <- function(creator_key) {
@@ -113,4 +177,44 @@ keep_notifications <- function(env = parent.frame()) {
   assign("showNotification", function(ui, ...) shown <<- c(shown, as.character(ui)), envir = app)
   withr::defer(rm("showNotification", envir = app), envir = env)
   function() shown
+}
+
+# Writes a CSV file from its lines, in UTF-8 unless another encoding is given,
+# and removes it when the test that called this ends. `mark` puts a byte order
+# mark at its start.
+file_of <- function(lines, encoding = "UTF-8", mark = FALSE, end = "\n", env = parent.frame()) {
+  path <- withr::local_tempfile(fileext = ".csv", .local_envir = env)
+  bytes <- iconv(paste0(paste(enc2utf8(lines), collapse = end), end), "UTF-8", encoding, toRaw = TRUE)[[1]]
+  writeBin(c(if (mark) as.raw(c(0xef, 0xbb, 0xbf)), bytes), path)
+  path
+}
+
+# Uploads a file to a new project, of the example on sleep and study unless
+# another questionnaire is named. Returns the records as they are on disk and
+# the messages that the page showed.
+upload_to_new_project <- function(path, questionnaire = "sleep") {
+  local_workdir()
+  messages <- keep_notifications()
+  key <- NULL
+  shiny::testServer(app$server, {
+    session$setInputs(questionnaireChoice = questionnaire)
+    create_project(session)
+    key <<- values$currentProject$creator_key
+    upload_file(session, path)
+  })
+  list(records = app$read_project_data(key), messages = messages())
+}
+
+# Uploads a file to a new project of the questionnaire in a file.
+upload_to_questionnaire <- function(questionnaire, path) {
+  local_workdir()
+  messages <- keep_notifications()
+  key <- NULL
+  shiny::testServer(app$server, {
+    session$setInputs(questionnaireChoice = "upload", questionnaireFile = list(datapath = questionnaire))
+    create_project(session)
+    key <<- values$currentProject$creator_key
+    upload_file(session, path)
+  })
+  list(records = app$read_project_data(key), messages = messages())
 }
