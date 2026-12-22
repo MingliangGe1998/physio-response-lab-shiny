@@ -380,16 +380,34 @@ protocol_limit <- function(element, column) {
   protocol[[column]][protocol$element == element]
 }
 
+# The ways to write a missing number in a file, after the spaces around it
+# are removed.
+missing_number <- "^NA$|^N/A$|^na$|^n/a$|^\\.$|^$"
+
+# Which values of a column are text that is neither a number nor a missing
+# answer, such as "7 hours". Stored as a number, such a value would be lost.
+is_unreadable_number <- function(values) {
+  if (is.numeric(values)) {
+    return(rep(FALSE, length(values)))
+  }
+  text <- trimws(as.character(values))
+  numbers <- suppressWarnings(as.numeric(text))
+  !is.na(text) & !grepl(missing_number, text) & is.na(numbers) & !is.nan(numbers)
+}
+
 # Describes the values that cannot be right, in the order of the
 # questionnaire's elements. `records` is a table with a column `id`, and only
-# its columns that the questionnaire names are checked. Returns NULL when no
-# value is refused.
+# its columns that the questionnaire names are checked. A number may be given
+# as text, as a file holds it. Returns NULL when no value is refused.
 refused_message <- function(records, upload = FALSE, questionnaire = protocol) {
   entries <- character()
   for (element in questionnaire$element[questionnaire$element %in% names(records)]) {
-    outcome <- check_values(records[[element]], element, questionnaire)
-    for (row in which(outcome == "refuse")) {
-      entry <- paste0(element, " = ", paste(records[[element]][row]))
+    refused <- check_values(records[[element]], element, questionnaire) == "refuse"
+    if (is_numeric_type(questionnaire$field_type[questionnaire$element == element])) {
+      refused <- refused | is_unreadable_number(records[[element]])
+    }
+    for (row in which(refused)) {
+      entry <- paste0(element, " = ", trimws(records[[element]][row]))
       if (upload) {
         entry <- paste0(records$id[row], " ", entry)
       }
@@ -501,7 +519,7 @@ validate_uploaded_data <- function(df) {
 safe_numeric_conversion <- function(x) {
   x <- as.character(x)
   x <- trimws(x)
-  x <- gsub("^NA$|^N/A$|^na$|^n/a$|^\\.$|^$", NA, x)
+  x <- gsub(missing_number, NA, x)
   result <- suppressWarnings(as.numeric(x))
   return(result)
 }
@@ -539,6 +557,36 @@ keep_protocol_columns <- function(df, questionnaire = protocol) {
     }
   }
   kept
+}
+
+# Compares the columns of an uploaded file with the questionnaire. `refused` is
+# the reason not to store the file, or NULL. `note` says which questions the
+# file has no column for, and names the columns that were left out, where a
+# misspelled name shows; it is NULL when every question has its column.
+compare_columns <- function(names, questionnaire) {
+  listed <- function(x) {
+    paste0(paste(head(x, 10), collapse = ", "),
+           if (length(x) > 10) paste("; and", length(x) - 10, "more"))
+  }
+  twice <- unique(names[duplicated(names) & names %in% c("id", questionnaire$element)])
+  lacking <- setdiff(questionnaire$element, names)
+  left_out <- setdiff(names, c("id", "", questionnaire$element))
+  refused <- if (!"id" %in% names) {
+    paste0("Nothing was uploaded. The file has no column for the participant ID, which is named id",
+           if (!"netid" %in% questionnaire$element) " or netid", ".")
+  } else if (length(twice) > 0) {
+    paste0("Nothing was uploaded. The file has more than one column for: ", listed(twice), ".")
+  } else if (length(lacking) == nrow(questionnaire)) {
+    paste("Nothing was uploaded. The file has no column for any question of this questionnaire.",
+          "The template has a column for each.")
+  }
+  note <- if (length(lacking) > 0) {
+    paste0("The file has no column for ", length(lacking),
+           if (length(lacking) == 1) " question, which is" else " questions, which are",
+           " empty in these records: ", listed(lacking), ".",
+           if (length(left_out) > 0) paste0(" Columns that were left out: ", listed(left_out), "."))
+  }
+  list(refused = refused, note = note)
 }
 
 # Empties the cells of an uploaded table that stand for a missing choice or
@@ -1029,8 +1077,9 @@ read_version_history <- function(creator_key) {
 # The records of a project in the shape of another version of its
 # questionnaire: the answers to the questions that stay are carried over and
 # converted to their new type, a new question is empty in every record, and a
-# removed question is left out. The ID, the time, the submitter key and the
-# status stay.
+# removed question is left out. An answer that cannot be converted is empty
+# here, and plan_upgrade() refuses the upgrade then. The ID, the time, the
+# submitter key and the status stay.
 migrate_data <- function(data, new) {
   if (ncol(data) == 0) {
     return(data)
@@ -1045,7 +1094,8 @@ migrate_data <- function(data, new) {
     } else if (numeric) {
       migrated[[element]] <- safe_numeric_conversion(as.character(data[[element]]))
     } else {
-      text <- trimws(as.character(data[[element]]))
+      answers <- data[[element]]
+      text <- trimws(if (is.numeric(answers)) number_text(answers) else as.character(answers))
       text[text == ""] <- NA
       migrated[[element]] <- text
     }
@@ -1056,11 +1106,14 @@ migrate_data <- function(data, new) {
 # What moving the records of a project to another version of its
 # questionnaire would do: the questions kept, added and removed, the records
 # in their new shape, how many answers would be outside the usual range, and
-# the message about any answer that the new version refuses, or NULL. An
+# the message about any answer that the new version refuses, or NULL. The
+# answers are checked as they are stored now, before they are converted. An
 # upgrade is made only when no answer is refused, as an upload with such a
 # value is not stored.
 plan_upgrade <- function(data, old, new) {
   migrated <- migrate_data(data, new)
+  answers <- data
+  answers[] <- lapply(data, function(x) if (is.numeric(x)) number_text(x) else x)
   flagged <- 0
   if (nrow(migrated) > 0) {
     for (element in new$element) {
@@ -1073,7 +1126,7 @@ plan_upgrade <- function(data, old, new) {
     removed = setdiff(old$element, new$element),
     data = migrated,
     flagged = flagged,
-    refused = if (nrow(migrated) > 0) refused_message(migrated, upload = TRUE, questionnaire = new)
+    refused = if (nrow(migrated) > 0) refused_message(answers, upload = TRUE, questionnaire = new)
   )
 }
 
@@ -1798,12 +1851,23 @@ choice_inputs <- function(row) {
 # The input of one element of a questionnaire. It is named after the element,
 # with "_input" at its end, as the inputs of the 2025 form are, and with
 # `prefix` before it. It starts with the answer `value`, or empty without one.
+# An answer that is missing in a stored record is NA. A slider cannot show
+# that, and saving it would store the middle of its range as an answer, so the
+# question gets a number box instead. A text with a line break gets a text
+# area, because a text box would take the break out.
 element_input <- function(row, prefix = "", value = NULL) {
   id <- paste0(prefix, row$element, "_input")
   given <- !is.null(value) && length(value) == 1 && !is.na(value)
   label <- if (row$unit != "") paste0(row$label, " (", row$unit, ")") else row$label
   integer_step <- if (row$field_type == "integer") 1 else NA
-  switch(row$display,
+  display <- if (row$display == "slider" && !is.null(value) && !given) {
+    "number"
+  } else if (row$display == "text" && given && grepl("\n", value)) {
+    "textarea"
+  } else {
+    row$display
+  }
+  switch(display,
          number = tagList(
            numericInput(id, label, value = if (given) as.numeric(value) else NA,
                         min = row$refuse_below, max = row$refuse_above, step = integer_step),
@@ -1914,11 +1978,17 @@ bio3_form <- function(prefix = "", record = NULL) {
 
                  h6("Self-Report Measures (1-10 scale):"),
 
+                 # A rating that is missing in a record gets an empty number
+                 # box, as in element_input().
                  lapply(names(affect_measures), function(measure) {
-                   sliderInput(paste0(prefix, section_prefix, "_", measure, "_input"),
-                               affect_measures[measure],
-                               min = 1, max = 10,
-                               value = answer(paste0(section_prefix, "_", measure), 5),
+                   id <- paste0(prefix, section_prefix, "_", measure, "_input")
+                   rating <- answer(paste0(section_prefix, "_", measure), NA)
+                   if (!is.null(record) && is.na(rating)) {
+                     return(numericInput(id, affect_measures[measure], value = NA,
+                                         min = 1, max = 10, step = 1))
+                   }
+                   sliderInput(id, affect_measures[measure], min = 1, max = 10,
+                               value = if (is.na(rating)) 5 else rating,
                                step = 1, ticks = TRUE)
                  })
              )
@@ -2622,6 +2692,16 @@ server <- function(input, output, session) {
       return()
     }
     
+    # The number of participants can be typed, and each one gets a key
+    num_participants <- suppressWarnings(as.numeric(input$expectedParticipants))
+    if (length(num_participants) != 1 || is.na(num_participants) ||
+        num_participants != round(num_participants) ||
+        num_participants < 1 || num_participants > 1000) {
+      showNotification("Give the number of participants as a whole number from 1 to 1000.",
+                       type = "error")
+      return()
+    }
+    
     # The questionnaire: one that comes with the app, or the uploaded file,
     # which is checked before the project is made.
     choice <- if (is.null(input$questionnaireChoice)) "bio3" else input$questionnaireChoice
@@ -2644,7 +2724,6 @@ server <- function(input, output, session) {
     
     # The creator key and one submitter key for each expected participant,
     # each different from the others and from every key in use
-    num_participants <- as.numeric(input$expectedParticipants)
     keys <- new_keys(num_participants + 1)
     creator_key <- keys[1]
     submitter_keys <- keys[-1]
@@ -3638,6 +3717,11 @@ server <- function(input, output, session) {
       
       # Clean column names (netid becomes id)
       names(df) <- clean_column_names(names(df), values$questionnaire)
+      columns <- compare_columns(names(df), values$questionnaire)
+      if (!is.null(columns$refused)) {
+        showNotification(columns$refused, type = "error")
+        return()
+      }
       df <- empty_missing_cells(df, values$questionnaire)
       
       # Detect and remove header rows
@@ -3663,14 +3747,15 @@ server <- function(input, output, session) {
         return()
       }
       
-      # Keep the ID and the columns of the questionnaire
-      df <- keep_protocol_columns(df, values$questionnaire)
-      
+      # Checked as the file gives them, before a number is stored as one
       refused <- refused_message(df, upload = TRUE, questionnaire = values$questionnaire)
       if (!is.null(refused)) {
         showNotification(refused, type = "error")
         return()
       }
+      
+      # Keep the ID and the columns of the questionnaire
+      df <- keep_protocol_columns(df, values$questionnaire)
       
       # Add metadata
       df$timestamp <- Sys.time()
@@ -3692,6 +3777,9 @@ server <- function(input, output, session) {
       
       showNotification(paste("Successfully uploaded", nrow(df),
                              if (nrow(df) == 1) "record." else "records."), type = "message")
+      if (!is.null(columns$note)) {
+        showNotification(columns$note, type = "warning", duration = NULL)
+      }
       
       # Reset file input
       shinyjs::reset("uploadFile")
