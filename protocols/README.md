@@ -5,6 +5,11 @@ each question, which this app calls an element, and it follows the shape of a
 REDCap data dictionary. The app checks every value it receives against the
 element it belongs to.
 
+The file is saved as UTF-8, which Excel calls "CSV UTF-8 (Comma delimited)". A
+file in another encoding is refused, because a letter with an accent could not
+be read from it with certainty. A value that holds a comma, such as the answers
+of a choice, stands in quotation marks: `"1, Yes | 0, No"`.
+
 Two files are here:
 
 - `bio3-2025.csv` is the protocol of the 2025 BIOL 3 activity: 50 elements over
@@ -55,7 +60,8 @@ questions that stay are carried over and converted to their new type, a new
 question is empty in every record, and the answers to a removed question are
 kept in a file of the version being left. Every stored answer is checked
 against the new version, and the upgrade is not made while the new version
-refuses one of them. The summary, the charts and the export follow the new
+refuses one of them, or while a question that becomes a number holds a text
+that is not one. The summary, the charts and the export follow the new
 version.
 
 The project folder keeps the protocol file of each version in `versions/`,
@@ -105,19 +111,26 @@ not matter.
 
 A slider needs both `refuse_below` and `refuse_above`, which become its ends.
 It starts in the middle of its range and always gives a value, so its element
-is never missing on the form. Only a number has limits. A value equal to a
-limit is inside it, and an empty limit refuses and flags nothing.
+is never missing on the form. When a stored record has no answer to it, the
+dialog that edits the record shows an empty number box in its place. Only a
+number has limits. A value equal to a limit is inside it, and an empty limit
+refuses and flags nothing.
 
 ## How a value is checked
 
 Each value ends up as missing, refused, flagged or accepted.
 
 - An empty value is missing, whatever the type.
-- For a number, text that is not a number is missing, and so is `NaN`. A value
-  that is not finite, such as `Inf`, is refused.
+- For a number, `NA`, `N/A`, `na`, `n/a`, a full stop and `NaN` are missing. A
+  value that is not finite, such as `Inf`, is refused. In an uploaded file, and
+  in an upgrade to a new version, any other text where a number is asked for is
+  refused, such as `7 hours` or `7,5`.
+- For a choice, `NA` and `N/A` are missing in an uploaded file, unless `N/A` is
+  one of its codes. `NA` cannot be a code.
+- For a text, `N/A` is an answer. `NA` is one too, unless it stands in a CSV
+  file without quotation marks, as R writes a missing value.
 - A choice is compared with its codes as text, so `01` is not the code `1`. It
-  is stored as its code, and an uploaded CSV file is read as text for this
-  reason.
+  is stored as its code, and an uploaded file is read as text for this reason.
 
 ## Where the columns come from
 

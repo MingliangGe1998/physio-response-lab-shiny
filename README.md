@@ -2,7 +2,7 @@
 
 A Shiny app for handing out a questionnaire, collecting the answers and managing the data. Anyone can make a project with a questionnaire of their own, give a key to each participant, take answers through a form or as a file, and look at the records, a summary, charts and an export. Each value is checked against the questionnaire when it comes in. The creator of a project can edit or exclude a record and revoke a key, and the project keeps a log of these changes. The 2025 BIOL 3 activity at Dartmouth comes with the app as a built-in example, to use as it is or to adapt as a template.
 
-The app grew from a tool for that activity, and the repository keeps the tool's name. I built the tool in 2025 as a Research Data Analyst at Dartmouth, for the BIOL 3 class. That year 48 students answered in a Qualtrics survey, and I uploaded the export to the app for the analysis. Students could not yet submit through the app itself. Version 1 of this repository holds that tool, the tests written for it before release, and the fixes that followed. Version 2 makes it a platform for any questionnaire, version 2.1 adds the management of the records and of the keys, and version 2.2 adds a chart for every number and every choice.
+The app grew from a tool for that activity, and the repository keeps the tool's name. I built the tool in 2025 as a Research Data Analyst at Dartmouth, for the BIOL 3 class. That year 48 students answered in a Qualtrics survey, and I uploaded the export to the app for the analysis. Students could not yet submit through the app itself. Version 1 of this repository holds that tool, the tests written for it before release, and the fixes that followed. Version 2 makes it a platform for any questionnaire, version 2.1 adds the management of the records and of the keys, and version 2.2 adds a chart for every number and every choice. Version 2.2.1 fixes defects that lost or changed answers.
 
 ![Heart rate by section in the BIOL 3 example, with the test of each section against baseline](screenshots/analysis.png)
 
@@ -33,11 +33,13 @@ When a project is made, its creator chooses the BIOL 3 activity, this example, o
 
 A project holds one questionnaire. Creating a project gives its creator a creator key and one submitter key for each expected participant. The project keeps its own copy of the protocol file, so a later change to a file in `protocols/` does not change it.
 
-Answers come in through a form, one participant at a time, or as a CSV or Excel file for the whole group. A survey export can be uploaded as it is. The app drops the extra header rows, reads a `netid` column as the participant ID, and keeps the ID and the columns of the questionnaire. Names, e-mail addresses, IP addresses and coordinates in the file are not stored unless the questionnaire asks for them.
+Answers come in through a form, one participant at a time, or as a CSV or Excel file for the whole group. A CSV file has to be saved as UTF-8. A survey export can be uploaded as it is. The app drops the extra header rows, reads a `netid` column as the participant ID unless the questionnaire has a question of that name, and keeps the ID and the columns of the questionnaire. Names, e-mail addresses, IP addresses and coordinates in the file are not stored unless the questionnaire asks for them.
 
 A project holds each participant ID once, whatever the letter case. An entry or a file with an ID that the project already holds is not stored, and neither is a file that has one ID in two rows. The message of an upload names the IDs.
 
-A value that cannot be right is refused on the form and in an upload: a number outside its refusing range, a fraction where a whole number is asked for, or a code that is not one of the answers of a choice. An upload that holds such a value is not stored at all, and the message lists each such value with its participant ID and column, up to ten of them. A value outside the usual range is stored and flagged.
+A value that cannot be right is refused on the form and in an upload: a number outside its refusing range, a fraction where a whole number is asked for, or a code that is not one of the answers of a choice. An upload also refuses a text where a number is asked for, such as `7 hours`. An upload that holds such a value is not stored at all, and the message lists each such value with its participant ID and column, up to ten of them. A value outside the usual range is stored and flagged.
+
+A CSV file is refused when a row has a value past the last column or a quotation mark that is not closed, because its answers could then land under another question. The message gives the number of the row. A file with two columns for one question is refused, and so is a file without a column for any question. When only some questions have no column, the records are stored, and a second message names those questions and the columns that were left out, where a misspelled name shows.
 
 A submitter key saves one record. Several people can work in one project at the same time, because every change is written to the project file at once: the app takes a file lock, reads the file again, applies the change and writes the result. Whether a key has already saved a record is checked at that point, under the lock, so two pages opened with the same key cannot both save. A file is written under another name first and then moved into place in one step, so a project that is opened during a save is never read half written.
 
@@ -90,7 +92,7 @@ shiny::runApp("path/to/physio-response-lab-shiny")
 
 To try it, create a project with the BIOL 3 activity, choose File Upload, and upload `data/simulated_bio3_data.csv`. To try a questionnaire of your own, download the example or the blank file in the dialog that creates a project, fill it in, and upload it in the same dialog.
 
-It was tested with R 4.5.0, Shiny 1.11.1 and plotly 4.11.0 on macOS, and with R 4.3.3, Shiny 1.8.0 and plotly 4.10.4 on Linux.
+It was tested with R 4.5.0, Shiny 1.11.1 and plotly 4.11.0 on macOS. On Linux it was tested with R 4.3.3, Shiny 1.8.0 and plotly 4.10.4, and with R 4.6.2, Shiny 1.14.0 and plotly 4.12.1.
 
 ## Data
 
@@ -106,7 +108,7 @@ Anyone who has a key can use it, and the creator of a project can revoke a submi
 Rscript tests/testthat.R
 ```
 
-The tests need the `testthat` and `withr` packages. They drive the server logic without a browser. The statistics tests recompute the heart-rate summary and the Wilcoxon table from the simulated file and compare them with what the app shows.
+The tests need the `testthat` and `withr` packages, and the program `zip`, with which they make small Excel files. They drive the server logic without a browser. The statistics tests recompute the heart-rate summary and the Wilcoxon table from the simulated file and compare them with what the app shows.
 
 ## History of the repository
 
@@ -134,6 +136,26 @@ Version 2.0.0 makes the app a platform for any questionnaire. It adds the format
 Version 2.1.0 adds the management of the data. Records can be edited, excluded, restored and deleted for good. The submitter keys are listed with their status and can be labeled, revoked, restored and added to. Each project keeps a log of these changes. This version also fixes three defects that every earlier version had. A submitter key was checked for an earlier record on the page only, so two pages opened with the same unused key could each save a record. This README said that a participant with a key could enter a record once, which was true of one page and not of two. The check is now made when the record is written. An uploaded file with one participant ID in two rows was stored with both rows, and it is now refused. The home page spoke of five sections where the form of the BIOL 3 activity has seven, and it now names the seven.
 
 Version 2.2.0 adds the section Charts, with a chart for every number and every choice of a questionnaire, and takes the chart of one question out of the summary. It also fixes four small defects. The page had no title. The dialog with the keys of a new project put a space before a colon. A project whose records were all excluded asked for an upload where it had nothing to show, and it now says that every record is excluded. The name of a download kept every sign of the name of the project, and a sign that Windows does not allow in the name of a file is now replaced by an underscore.
+
+Version 2.2.1 fixes defects that lost or changed answers. Most of them are in the reading of an uploaded file, where every earlier version could lose or change an answer and still report that the upload had succeeded:
+
+- A number that could not be read, such as `7 hours`, was stored as empty.
+- When a row of a CSV file had one value more than the first row, as with a comma in a text without quotation marks, the answers moved to other columns, or the value became a record of its own.
+- The rows after a quotation mark that was never closed were left out.
+- A record was left out when one of its answers, or its ID, held words that the header rows of a survey export have, such as "start date" or "QID".
+- The text answers `NA` and `N/A` were stored as empty (from version 2.0.0 on).
+- A column with a misspelled name was left out, and so was the second of two columns for one question.
+- In an Excel file, the ID 100000 was stored as `1e+05`, a text after 1000 rows of numbers was stored as empty, and a time such as 7:30 could be stored as a part of a day.
+
+An upgrade of a questionnaire could lose answers too, in the versions from 2.0.0 on. When a text question became a number, the answers that were not numbers were deleted, and nothing said so. When a number became a text, 100000 became `1e+05`. When a question was removed, its answers were kept in a file, and a code such as `01` became `1` in the download of that file and, from version 2.1.0 on, in the file itself after a record was deleted for good.
+
+In the versions 2.1.0 and 2.2.0, the dialog that edits a record put a value in the place of a missing rating: the middle of the slider, which is 5 in the BIOL 3 activity. Saving any change stored it as an answer, and the log lists it. The dialog also took the line breaks out of an answer in a text box.
+
+Two defects are in the dialog that makes a project. A protocol file that was not saved as UTF-8 was cut at its first accent, and the questions after it were missing from the project, in the versions from 2.0.0 on. In every version, text in the number of participants ended the session, and 0 made a project without a submitter key.
+
+If a project took its answers from a file with an earlier version, compare its records with that file. If records with missing ratings were edited, look for these ratings in the log of the project.
+
+One such defect is still open. When a number field of the form holds something that is not a number, such as `7-8`, the browser hands the app an empty value, and the record is saved without that answer. The next version is planned to stop at such a field.
 
 ## Acknowledgement
 
